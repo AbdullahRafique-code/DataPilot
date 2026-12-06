@@ -118,6 +118,11 @@ def _show_result(result: dict, key_prefix: str) -> None:
     else:
         st.write(result["answer"])
 
+    raw_response = result.get("raw_response")
+    if raw_response:
+        with st.expander("Raw model response (debug)"):
+            st.text(raw_response)
+
     for idx, entry in enumerate(result.get("trace", [])):
         out = entry.get("result")
         if not out:
@@ -142,14 +147,17 @@ def _show_result(result: dict, key_prefix: str) -> None:
 
 def _history_for_provider(conversation: list[dict], provider: str, model: str) -> list[dict]:
     if provider == "ollama":
-        return [t for t in conversation if t.get("provider") == "ollama" and t.get("status") == "answered"]
+        return [
+            t for t in conversation
+            if t.get("provider") == "ollama" and t.get("status") in {"answered", "guidance"}
+        ]
     epoch = st.session_state.consent_epoch
     return [
         t for t in conversation
         if t.get("provider") == "deepseek"
         and t.get("model") == model
         and t.get("consent_epoch") == epoch
-        and t.get("status") == "answered"
+        and t.get("status") in {"answered", "guidance"}
     ]
 
 

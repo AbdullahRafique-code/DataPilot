@@ -223,3 +223,95 @@ def test_deepseek_round_trip_and_raw_row_redaction(monkeypatch):
     assert "bob_private" not in serialized_to_cloud
     assert "carol_private" not in serialized_to_cloud
 
+
+@pytest.mark.parametrize(
+    ("raw_text", "expected_answer"),
+    [
+        (
+            "GUIDANCE: Try a histogram of G3 or a bar chart of studytime vs G3.",
+            "Try a histogram of G3 or a bar chart of studytime vs G3.",
+        ),
+        (
+            "You can explore this table with a scatter plot of absences vs G3.",
+            "You can explore this table with a scatter plot of absences vs G3.",
+        ),
+    ],
+)
+def test_agent_accepts_conversational_guidance_without_tools(monkeypatch, raw_text, expected_answer):
+    monkeypatch.setattr(agent, "verify_ollama_model", lambda model, timeout: False)
+    monkeypatch.setattr(
+        agent,
+        "_chat_ollama",
+        lambda *args, **kwargs: ({"role": "assistant", "content": raw_text}, []),
+    )
+    res = agent.run_agent(_sample_df(), "How should I visualize this dataset?")
+    assert res["status"] == "guidance"
+    assert res["answer"] == expected_answer
+    assert res["raw_response"] == raw_text
+    assert res["trace"] == []
+
+
+@pytest.mark.parametrize(
+    "bad_reply",
+    [
+        "GUIDANCE: The mean of score is 5.0.",
+        "GUIDANCE: Here is the histogram of score.",
+        "I have generated a bar chart of group.",
+        "The correlation is 0.75.",
+    ],
+)
+def test_agent_rejects_unverified_claims_and_fake_charts_while_keeping_raw_response(monkeypatch, bad_reply):
+    monkeypatch.setattr(agent, "verify_ollama_model", lambda model, timeout: False)
+    monkeypatch.setattr(
+        agent,
+        "_chat_ollama",
+        lambda *args, **kwargs: ({"role": "assistant", "content": bad_reply}, []),
+    )
+    res = agent.run_agent(_sample_df(), "Visualize this")
+    assert res["status"] == "error"
+    assert res["raw_response"] == bad_reply
+    assert res["trace"] == []
+
+
+def test_agent_sanitizes_thinking_and_api_key_from_raw_response(monkeypatch):
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "secret-demo-key")
+    monkeypatch.setattr(agent, "verify_ollama_model", lambda model, timeout: False)
+    monkeypatch.setattr(
+        agent,
+        "_chat_ollama",
+        lambda *args, **kwargs: (
+            {
+                "role": "assistant",
+                "content": "<think>internal chain</think>GUIDANCE: Try a bar chart (debug secret-demo-key).",
+            },
+            [],
+        ),
+    )
+    res = agent.run_agent(_sample_df(), "Help me visualize")
+    assert res["status"] == "guidance"
+    assert "internal chain" not in res["raw_response"]
+    assert "secret-demo-key" not in res["raw_response"]
+    assert "Try a bar chart" in res["raw_response"]
+
+
+def test_agent_visualizes_student_semicolon_csv_with_create_chart(monkeypatch):
+    from pathlib import Path
+    import tools
+
+    student_path = Path(__file__).resolve().parents[1] / "data" / "student-mat.csv"
+    df = tools.load_csv(student_path.read_bytes(), "student-mat.csv", delimiter=";")
+
+    replies = iter([
+        ({"role": "assistant", "content": ""}, [("c1", "create_chart", {"kind": "histogram", "x": "G3"})]),
+        ({"role": "assistant", "content": "Created a histogram of final grades (G3)."}, []),
+    ])
+    monkeypatch.setattr(agent, "verify_ollama_model", lambda model, timeout: False)
+    monkeypatch.setattr(agent, "_chat_ollama", lambda *args, **kwargs: next(replies))
+
+    res = agent.run_agent(df, "Visualize this dataset for me.")
+    assert res["status"] == "answered"
+    assert res["trace"][0]["tool"] == "create_chart"
+    assert res["trace"][0]["result"]["data"]["valid_rows"] == 395
+    assert res["raw_response"] == "Created a histogram of final grades (G3)."
+
+

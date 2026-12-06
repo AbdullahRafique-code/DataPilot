@@ -120,3 +120,61 @@ def test_app_supports_semicolon_delimiter(fake_local_agent):
     assert not at.exception
     assert list(at.session_state["dataset"]["df"].columns) == ["team", "val"]
     assert len(at.session_state["dataset"]["df"]) == 2
+
+
+def test_app_displays_debug_raw_response_on_error_and_student_chart(monkeypatch):
+    import app as app_module
+
+    student_csv = (Path(__file__).resolve().parents[1] / "data" / "student-mat.csv").read_bytes()
+
+    def fake_run(df, question, provider="ollama", model=None, history=None, **kwargs):
+        if "reject" in question.lower():
+            return {
+                "answer": "The model did not run an analytical tool to support this answer.",
+                "status": "error",
+                "trace": [],
+                "raw_response": "Unverified guess: mean G3 is 10.4",
+                "latency_ms": 5,
+                "provider": provider,
+                "model": model or "gemma4:e4b",
+            }
+        from tools import execute_tool
+        chart_res = execute_tool(df, "create_chart", {"kind": "bar", "x": "studytime", "y": "G3"})
+        return {
+            "answer": "Generated a bar chart of average G3 by studytime.",
+            "status": "answered",
+            "trace": [{
+                "tool": "create_chart",
+                "arguments": {"kind": "bar", "x": "studytime", "y": "G3"},
+                "result": chart_res,
+                "error": None,
+                "latency_ms": 4,
+            }],
+            "raw_response": "Generated a bar chart of average G3 by studytime.",
+            "latency_ms": 15,
+            "provider": provider,
+            "model": model or "gemma4:e4b",
+        }
+
+    monkeypatch.setattr(agent, "list_ollama_models", lambda: ["gemma4:e4b"])
+    monkeypatch.setattr(agent, "run_agent", fake_run)
+    monkeypatch.setattr(app_module, "list_ollama_models", lambda: ["gemma4:e4b"])
+    monkeypatch.setattr(app_module, "run_agent", fake_run)
+
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    at.selectbox(key="csv_delimiter").set_value(";").run()
+    _upload(at, "student-mat.csv", student_csv)
+    at.run()
+    assert not at.exception
+    assert len(at.session_state["dataset"]["df"]) == 395
+
+    at.chat_input(key="chat_question").set_value("Trigger reject").run()
+    assert not at.exception
+    assert any(exp.label == "Raw model response (debug)" for exp in at.expander)
+    assert any("Unverified guess: mean G3 is 10.4" in t.value for t in at.text)
+
+    at.chat_input(key="chat_question").set_value("Bar chart of G3 by studytime").run()
+    assert not at.exception
+    assert len(at.get("plotly_chart")) == 1
+    assert any(exp.label.startswith("Tool execution details") for exp in at.expander)
+
