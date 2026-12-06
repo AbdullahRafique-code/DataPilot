@@ -1,0 +1,462 @@
+{
+  "provider": "ollama",
+  "model": "gemma4:e4b",
+  "split": "dev",
+  "results": [
+    {
+      "id": "bike-mean-cnt",
+      "dataset": "bike",
+      "split": "dev",
+      "question": "What is the arithmetic mean of cnt across all daily records?",
+      "expected_status": "answered",
+      "reference": {
+        "expected_numeric": 4504.3488372093025
+      },
+      "status": "answered",
+      "answer": "The arithmetic mean of `cnt` across all daily records is 4504.3488372093025.",
+      "trace": [
+        {
+          "tool": "column_statistics",
+          "arguments": {
+            "column": "cnt"
+          },
+          "result": {
+            "operation": "column_statistics",
+            "data": {
+              "column": "cnt",
+              "kind": "numeric",
+              "dtype": "int64",
+              "count": 731,
+              "missing": 0,
+              "unique": 696,
+              "min": 22,
+              "max": 8714,
+              "mean": 4504.3488372093025,
+              "median": 4548.0,
+              "std": 1937.2114516187676,
+              "q1": 3152.0,
+              "q3": 5956.0
+            },
+            "warnings": []
+          },
+          "error": null,
+          "latency_ms": 5
+        }
+      ],
+      "latency_ms": 14887,
+      "scores": {
+        "tool_selection_correct": true,
+        "tool_arguments_correct": true,
+        "numerical_correct": true,
+        "final_answer_correct": true,
+        "task_completed": true,
+        "latency_ms": 14887,
+        "manual_review_recommended": false
+      }
+    },
+    {
+      "id": "bike-temp-cnt-corr",
+      "dataset": "bike",
+      "split": "dev",
+      "question": "What is the Pearson correlation coefficient between temp and cnt?",
+      "expected_status": "answered",
+      "reference": {
+        "expected_numeric": 0.627494009033492
+      },
+      "status": "answered",
+      "answer": "The Pearson correlation coefficient between `temp` and `cnt` is 0.627494009033492.",
+      "trace": [
+        {
+          "tool": "correlation",
+          "arguments": {
+            "method": "pearson",
+            "x": "temp",
+            "y": "cnt"
+          },
+          "result": {
+            "operation": "correlation",
+            "data": {
+              "x": "temp",
+              "y": "cnt",
+              "method": "pearson",
+              "count": 731,
+              "excluded_count": 0,
+              "coefficient": 0.627494009033492
+            },
+            "warnings": []
+          },
+          "error": null,
+          "latency_ms": 3
+        }
+      ],
+      "latency_ms": 11003,
+      "scores": {
+        "tool_selection_correct": true,
+        "tool_arguments_correct": true,
+        "numerical_correct": true,
+        "final_answer_correct": true,
+        "task_completed": true,
+        "latency_ms": 11003,
+        "manual_review_recommended": false
+      }
+    },
+    {
+      "id": "student-absences-outliers",
+      "dataset": "student",
+      "split": "dev",
+      "question": "How many values in absences are outliers under the 1.5 * IQR rule?",
+      "expected_status": "answered",
+      "reference": {
+        "expected_numeric": 15.0
+      },
+      "status": "answered",
+      "answer": "The number of outliers in the `absences` column using the 1.5 * IQR rule is 15.",
+      "trace": [
+        {
+          "tool": "detect_outliers",
+          "arguments": {
+            "column": "absences"
+          },
+          "result": {
+            "operation": "detect_outliers",
+            "data": {
+              "column": "absences",
+              "method": "iqr",
+              "count": 15,
+              "valid_count": 395,
+              "excluded_count": 0,
+              "q1": 0.0,
+              "q3": 8.0,
+              "iqr": 8.0,
+              "lower_fence": -12.0,
+              "upper_fence": 20.0
+            },
+            "warnings": []
+          },
+          "error": null,
+          "latency_ms": 3
+        }
+      ],
+      "latency_ms": 12430,
+      "scores": {
+        "tool_selection_correct": true,
+        "tool_arguments_correct": true,
+        "numerical_correct": true,
+        "final_answer_correct": true,
+        "task_completed": true,
+        "latency_ms": 12430,
+        "manual_review_recommended": false
+      }
+    },
+    {
+      "id": "student-g3-hist",
+      "dataset": "student",
+      "split": "dev",
+      "question": "Create a histogram of the final-grade column G3.",
+      "expected_status": "answered",
+      "reference": {
+        "expected_numeric": null
+      },
+      "status": "answered",
+      "answer": "The histogram for the final-grade column G3 has been created.",
+      "trace": [
+        {
+          "tool": "create_chart",
+          "arguments": {
+            "kind": "histogram",
+            "x": "G3"
+          },
+          "result": {
+            "operation": "create_chart",
+            "data": {
+              "kind": "histogram",
+              "x": "G3",
+              "y": null,
+              "valid_rows": 395,
+              "bins": [
+                {
+                  "lower": 0.0,
+                  "upper": 1.0,
+                  "count": 38
+                },
+                {
+                  "lower": 1.0,
+                  "upper": 2.0,
+                  "count": 0
+                },
+                {
+                  "lower": 2.0,
+                  "upper": 3.0,
+                  "count": 0
+                },
+                {
+                  "lower": 3.0,
+                  "upper": 4.0,
+                  "count": 0
+                },
+                {
+                  "lower": 4.0,
+                  "upper": 5.0,
+                  "count": 1
+                },
+                {
+                  "lower": 5.0,
+                  "upper": 6.0,
+                  "count": 7
+                },
+                {
+                  "lower": 6.0,
+                  "upper": 7.0,
+                  "count": 15
+                },
+                {
+                  "lower": 7.0,
+                  "upper": 8.0,
+                  "count": 9
+                },
+                {
+                  "lower": 8.0,
+                  "upper": 9.0,
+                  "count": 32
+                },
+                {
+                  "lower": 9.0,
+                  "upper": 10.0,
+                  "count": 28
+                },
+                {
+                  "lower": 10.0,
+                  "upper": 11.0,
+                  "count": 56
+                },
+                {
+                  "lower": 11.0,
+                  "upper": 12.0,
+                  "count": 47
+                },
+                {
+                  "lower": 12.0,
+                  "upper": 13.0,
+                  "count": 31
+                },
+                {
+                  "lower": 13.0,
+                  "upper": 14.0,
+                  "count": 31
+                },
+                {
+                  "lower": 14.0,
+                  "upper": 15.0,
+                  "count": 27
+                },
+                {
+                  "lower": 15.0,
+                  "upper": 16.0,
+                  "count": 33
+                },
+                {
+                  "lower": 16.0,
+                  "upper": 17.0,
+                  "count": 16
+                },
+                {
+                  "lower": 17.0,
+                  "upper": 18.0,
+                  "count": 6
+                },
+                {
+                  "lower": 18.0,
+                  "upper": 19.0,
+                  "count": 12
+                },
+                {
+                  "lower": 19.0,
+                  "upper": 20.0,
+                  "count": 6
+                }
+              ]
+            },
+            "warnings": []
+          },
+          "error": null,
+          "latency_ms": 1
+        }
+      ],
+      "latency_ms": 8543,
+      "scores": {
+        "tool_selection_correct": true,
+        "tool_arguments_correct": true,
+        "numerical_correct": null,
+        "final_answer_correct": true,
+        "task_completed": true,
+        "latency_ms": 8543,
+        "manual_review_recommended": true
+      }
+    },
+    {
+      "id": "bike-unsupported-revenue",
+      "dataset": "bike",
+      "split": "dev",
+      "question": "What was the total rental revenue in 2012?",
+      "expected_status": "unsupported",
+      "reference": {
+        "expected_numeric": null
+      },
+      "status": "answered",
+      "answer": "The total rental revenue (represented by the 'cnt' column) in 2012 was 0.",
+      "trace": [
+        {
+          "tool": "query_table",
+          "arguments": {
+            "aggregation": "sum",
+            "column": "cnt",
+            "filters": [
+              {
+                "column": "yr",
+                "operator": "eq",
+                "value": 2012
+              }
+            ]
+          },
+          "result": {
+            "operation": "query_table",
+            "data": {
+              "rows_matched": 0,
+              "aggregation": "sum",
+              "column": "cnt",
+              "group_by": null,
+              "columns": [
+                "value"
+              ],
+              "rows": [
+                {
+                  "value": 0
+                }
+              ],
+              "total_rows": 1,
+              "truncated": false
+            },
+            "warnings": []
+          },
+          "error": null,
+          "latency_ms": 6
+        }
+      ],
+      "latency_ms": 12664,
+      "scores": {
+        "tool_selection_correct": null,
+        "tool_arguments_correct": null,
+        "numerical_correct": null,
+        "final_answer_correct": false,
+        "task_completed": false,
+        "latency_ms": 12664,
+        "manual_review_recommended": true
+      }
+    },
+    {
+      "id": "student-clarify-grade",
+      "dataset": "student",
+      "split": "dev",
+      "question": "What is the average grade?",
+      "expected_status": "clarification",
+      "reference": {
+        "expected_numeric": null
+      },
+      "status": "answered",
+      "answer": "The average grades are:\n*   **G1**: 10.91\n*   **G2**: 10.71\n*   **G3**: 10.42",
+      "trace": [
+        {
+          "tool": "column_statistics",
+          "arguments": {
+            "column": "G1"
+          },
+          "result": {
+            "operation": "column_statistics",
+            "data": {
+              "column": "G1",
+              "kind": "numeric",
+              "dtype": "int64",
+              "count": 395,
+              "missing": 0,
+              "unique": 17,
+              "min": 3,
+              "max": 19,
+              "mean": 10.90886075949367,
+              "median": 11.0,
+              "std": 3.319194671507669,
+              "q1": 8.0,
+              "q3": 13.0
+            },
+            "warnings": []
+          },
+          "error": null,
+          "latency_ms": 4
+        },
+        {
+          "tool": "column_statistics",
+          "arguments": {
+            "column": "G2"
+          },
+          "result": {
+            "operation": "column_statistics",
+            "data": {
+              "column": "G2",
+              "kind": "numeric",
+              "dtype": "int64",
+              "count": 395,
+              "missing": 0,
+              "unique": 17,
+              "min": 0,
+              "max": 19,
+              "mean": 10.713924050632912,
+              "median": 11.0,
+              "std": 3.7615046595560298,
+              "q1": 9.0,
+              "q3": 13.0
+            },
+            "warnings": []
+          },
+          "error": null,
+          "latency_ms": 4
+        },
+        {
+          "tool": "column_statistics",
+          "arguments": {
+            "column": "G3"
+          },
+          "result": {
+            "operation": "column_statistics",
+            "data": {
+              "column": "G3",
+              "kind": "numeric",
+              "dtype": "int64",
+              "count": 395,
+              "missing": 0,
+              "unique": 18,
+              "min": 0,
+              "max": 20,
+              "mean": 10.415189873417722,
+              "median": 11.0,
+              "std": 4.5814426109978434,
+              "q1": 8.0,
+              "q3": 14.0
+            },
+            "warnings": []
+          },
+          "error": null,
+          "latency_ms": 4
+        }
+      ],
+      "latency_ms": 19397,
+      "scores": {
+        "tool_selection_correct": null,
+        "tool_arguments_correct": null,
+        "numerical_correct": null,
+        "final_answer_correct": false,
+        "task_completed": false,
+        "latency_ms": 19397,
+        "manual_review_recommended": true
+      }
+    }
+  ]
+}

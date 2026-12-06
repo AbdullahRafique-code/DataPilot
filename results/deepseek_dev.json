@@ -1,0 +1,452 @@
+{
+  "provider": "deepseek",
+  "model": "deepseek-flash",
+  "split": "dev",
+  "results": [
+    {
+      "id": "bike-mean-cnt",
+      "dataset": "bike",
+      "split": "dev",
+      "question": "What is the arithmetic mean of cnt across all daily records?",
+      "expected_status": "answered",
+      "reference": {
+        "expected_numeric": 4504.3488372093025
+      },
+      "status": "answered",
+      "answer": "The arithmetic mean of `cnt` across all 731 daily records is **4504.35** (median 4548, min 22, max 8714).",
+      "trace": [
+        {
+          "tool": "column_statistics",
+          "arguments": {
+            "column": "cnt"
+          },
+          "result": {
+            "operation": "column_statistics",
+            "data": {
+              "column": "cnt",
+              "kind": "numeric",
+              "dtype": "int64",
+              "count": 731,
+              "missing": 0,
+              "unique": 696,
+              "min": 22,
+              "max": 8714,
+              "mean": 4504.3488372093025,
+              "median": 4548.0,
+              "std": 1937.2114516187676,
+              "q1": 3152.0,
+              "q3": 5956.0
+            },
+            "warnings": []
+          },
+          "error": null,
+          "latency_ms": 5
+        }
+      ],
+      "latency_ms": 2807,
+      "scores": {
+        "tool_selection_correct": true,
+        "tool_arguments_correct": true,
+        "numerical_correct": true,
+        "final_answer_correct": true,
+        "task_completed": true,
+        "latency_ms": 2807,
+        "manual_review_recommended": false
+      }
+    },
+    {
+      "id": "bike-temp-cnt-corr",
+      "dataset": "bike",
+      "split": "dev",
+      "question": "What is the Pearson correlation coefficient between temp and cnt?",
+      "expected_status": "answered",
+      "reference": {
+        "expected_numeric": 0.627494009033492
+      },
+      "status": "answered",
+      "answer": "The Pearson correlation coefficient between `temp` and `cnt` is **0.6275** (n = 731, no missing pairs excluded), indicating a moderate positive linear relationship.",
+      "trace": [
+        {
+          "tool": "correlation",
+          "arguments": {
+            "x": "temp",
+            "y": "cnt",
+            "method": "pearson"
+          },
+          "result": {
+            "operation": "correlation",
+            "data": {
+              "x": "temp",
+              "y": "cnt",
+              "method": "pearson",
+              "count": 731,
+              "excluded_count": 0,
+              "coefficient": 0.627494009033492
+            },
+            "warnings": []
+          },
+          "error": null,
+          "latency_ms": 3
+        }
+      ],
+      "latency_ms": 1481,
+      "scores": {
+        "tool_selection_correct": true,
+        "tool_arguments_correct": true,
+        "numerical_correct": true,
+        "final_answer_correct": true,
+        "task_completed": true,
+        "latency_ms": 1481,
+        "manual_review_recommended": false
+      }
+    },
+    {
+      "id": "student-absences-outliers",
+      "dataset": "student",
+      "split": "dev",
+      "question": "How many values in absences are outliers under the 1.5 * IQR rule?",
+      "expected_status": "answered",
+      "reference": {
+        "expected_numeric": 15.0
+      },
+      "status": "answered",
+      "answer": "**15 values** in `absences` are outliers under the 1.5 \u00d7 IQR rule.\n\nDetails (from 395 valid values, none excluded):\n- Q1 = 0, Q3 = 8, IQR = 8\n- Lower fence = \u221212, upper fence = 20\n\nSince absences can't be negative, all 15 outliers fall above the upper fence (values greater than 20).",
+      "trace": [
+        {
+          "tool": "detect_outliers",
+          "arguments": {
+            "column": "absences"
+          },
+          "result": {
+            "operation": "detect_outliers",
+            "data": {
+              "column": "absences",
+              "method": "iqr",
+              "count": 15,
+              "valid_count": 395,
+              "excluded_count": 0,
+              "q1": 0.0,
+              "q3": 8.0,
+              "iqr": 8.0,
+              "lower_fence": -12.0,
+              "upper_fence": 20.0
+            },
+            "warnings": []
+          },
+          "error": null,
+          "latency_ms": 3
+        }
+      ],
+      "latency_ms": 1400,
+      "scores": {
+        "tool_selection_correct": true,
+        "tool_arguments_correct": true,
+        "numerical_correct": true,
+        "final_answer_correct": true,
+        "task_completed": true,
+        "latency_ms": 1400,
+        "manual_review_recommended": false
+      }
+    },
+    {
+      "id": "student-g3-hist",
+      "dataset": "student",
+      "split": "dev",
+      "question": "Create a histogram of the final-grade column G3.",
+      "expected_status": "answered",
+      "reference": {
+        "expected_numeric": null
+      },
+      "status": "answered",
+      "answer": "The histogram of **G3** (final grade) has been created.\n\n**G3 summary (n = 395, no missing values):**\n- Range: 0 to 20\n- Mean: 10.42\n- Median: 11.0\n- Std. dev.: 4.58\n- Q1: 8.0, Q3: 14.0\n- 18 distinct values\n\nThe distribution spans the full 0\u201320 grade scale, with the middle 50% of students falling between 8 and 14. Note that the chart is rendered locally, so I can't report the individual bin counts from the tool output.",
+      "trace": [
+        {
+          "tool": "create_chart",
+          "arguments": {
+            "kind": "histogram",
+            "x": "G3"
+          },
+          "result": {
+            "operation": "create_chart",
+            "data": {
+              "kind": "histogram",
+              "x": "G3",
+              "y": null,
+              "valid_rows": 395,
+              "bins": [
+                {
+                  "lower": 0.0,
+                  "upper": 1.0,
+                  "count": 38
+                },
+                {
+                  "lower": 1.0,
+                  "upper": 2.0,
+                  "count": 0
+                },
+                {
+                  "lower": 2.0,
+                  "upper": 3.0,
+                  "count": 0
+                },
+                {
+                  "lower": 3.0,
+                  "upper": 4.0,
+                  "count": 0
+                },
+                {
+                  "lower": 4.0,
+                  "upper": 5.0,
+                  "count": 1
+                },
+                {
+                  "lower": 5.0,
+                  "upper": 6.0,
+                  "count": 7
+                },
+                {
+                  "lower": 6.0,
+                  "upper": 7.0,
+                  "count": 15
+                },
+                {
+                  "lower": 7.0,
+                  "upper": 8.0,
+                  "count": 9
+                },
+                {
+                  "lower": 8.0,
+                  "upper": 9.0,
+                  "count": 32
+                },
+                {
+                  "lower": 9.0,
+                  "upper": 10.0,
+                  "count": 28
+                },
+                {
+                  "lower": 10.0,
+                  "upper": 11.0,
+                  "count": 56
+                },
+                {
+                  "lower": 11.0,
+                  "upper": 12.0,
+                  "count": 47
+                },
+                {
+                  "lower": 12.0,
+                  "upper": 13.0,
+                  "count": 31
+                },
+                {
+                  "lower": 13.0,
+                  "upper": 14.0,
+                  "count": 31
+                },
+                {
+                  "lower": 14.0,
+                  "upper": 15.0,
+                  "count": 27
+                },
+                {
+                  "lower": 15.0,
+                  "upper": 16.0,
+                  "count": 33
+                },
+                {
+                  "lower": 16.0,
+                  "upper": 17.0,
+                  "count": 16
+                },
+                {
+                  "lower": 17.0,
+                  "upper": 18.0,
+                  "count": 6
+                },
+                {
+                  "lower": 18.0,
+                  "upper": 19.0,
+                  "count": 12
+                },
+                {
+                  "lower": 19.0,
+                  "upper": 20.0,
+                  "count": 6
+                }
+              ]
+            },
+            "warnings": []
+          },
+          "error": null,
+          "latency_ms": 2
+        },
+        {
+          "tool": "column_statistics",
+          "arguments": {
+            "column": "G3"
+          },
+          "result": {
+            "operation": "column_statistics",
+            "data": {
+              "column": "G3",
+              "kind": "numeric",
+              "dtype": "int64",
+              "count": 395,
+              "missing": 0,
+              "unique": 18,
+              "min": 0,
+              "max": 20,
+              "mean": 10.415189873417722,
+              "median": 11.0,
+              "std": 4.5814426109978434,
+              "q1": 8.0,
+              "q3": 14.0
+            },
+            "warnings": []
+          },
+          "error": null,
+          "latency_ms": 5
+        }
+      ],
+      "latency_ms": 1717,
+      "scores": {
+        "tool_selection_correct": true,
+        "tool_arguments_correct": true,
+        "numerical_correct": null,
+        "final_answer_correct": true,
+        "task_completed": true,
+        "latency_ms": 1717,
+        "manual_review_recommended": true
+      }
+    },
+    {
+      "id": "bike-unsupported-revenue",
+      "dataset": "bike",
+      "split": "dev",
+      "question": "What was the total rental revenue in 2012?",
+      "expected_status": "unsupported",
+      "reference": {
+        "expected_numeric": null
+      },
+      "status": "unsupported",
+      "answer": "The dataset has no revenue or pricing column \u2014 only rental counts (`casual`, `registered`, `cnt`). I can report total rentals in 2012 if that's useful, but revenue cannot be computed from the available columns.",
+      "trace": [],
+      "latency_ms": 797,
+      "scores": {
+        "tool_selection_correct": null,
+        "tool_arguments_correct": null,
+        "numerical_correct": null,
+        "final_answer_correct": true,
+        "task_completed": true,
+        "latency_ms": 797,
+        "manual_review_recommended": true
+      }
+    },
+    {
+      "id": "student-clarify-grade",
+      "dataset": "student",
+      "split": "dev",
+      "question": "What is the average grade?",
+      "expected_status": "clarification",
+      "reference": {
+        "expected_numeric": null
+      },
+      "status": "answered",
+      "answer": "The dataset has three grade columns, so here are the averages for each (n = 395, no missing values):\n\n| Column | Mean | Median | Min | Max |\n|---|---|---|---|---|\n| G1 (first period) | 10.91 | 11 | 3 | 19 |\n| G2 (second period) | 10.71 | 11 | 0 | 19 |\n| G3 (final grade) | 10.42 | 11 | 0 | 20 |\n\nIf by \"average grade\" you mean the final grade, the mean **G3 is 10.42** (median 11). Across all three periods, the average is roughly 10.7. Let me know if you'd like a specific column or a breakdown by school, sex, or another group.",
+      "trace": [
+        {
+          "tool": "column_statistics",
+          "arguments": {
+            "column": "G3"
+          },
+          "result": {
+            "operation": "column_statistics",
+            "data": {
+              "column": "G3",
+              "kind": "numeric",
+              "dtype": "int64",
+              "count": 395,
+              "missing": 0,
+              "unique": 18,
+              "min": 0,
+              "max": 20,
+              "mean": 10.415189873417722,
+              "median": 11.0,
+              "std": 4.5814426109978434,
+              "q1": 8.0,
+              "q3": 14.0
+            },
+            "warnings": []
+          },
+          "error": null,
+          "latency_ms": 3
+        },
+        {
+          "tool": "column_statistics",
+          "arguments": {
+            "column": "G1"
+          },
+          "result": {
+            "operation": "column_statistics",
+            "data": {
+              "column": "G1",
+              "kind": "numeric",
+              "dtype": "int64",
+              "count": 395,
+              "missing": 0,
+              "unique": 17,
+              "min": 3,
+              "max": 19,
+              "mean": 10.90886075949367,
+              "median": 11.0,
+              "std": 3.319194671507669,
+              "q1": 8.0,
+              "q3": 13.0
+            },
+            "warnings": []
+          },
+          "error": null,
+          "latency_ms": 3
+        },
+        {
+          "tool": "column_statistics",
+          "arguments": {
+            "column": "G2"
+          },
+          "result": {
+            "operation": "column_statistics",
+            "data": {
+              "column": "G2",
+              "kind": "numeric",
+              "dtype": "int64",
+              "count": 395,
+              "missing": 0,
+              "unique": 17,
+              "min": 0,
+              "max": 19,
+              "mean": 10.713924050632912,
+              "median": 11.0,
+              "std": 3.7615046595560298,
+              "q1": 9.0,
+              "q3": 13.0
+            },
+            "warnings": []
+          },
+          "error": null,
+          "latency_ms": 3
+        }
+      ],
+      "latency_ms": 1963,
+      "scores": {
+        "tool_selection_correct": null,
+        "tool_arguments_correct": null,
+        "numerical_correct": null,
+        "final_answer_correct": false,
+        "task_completed": false,
+        "latency_ms": 1963,
+        "manual_review_recommended": true
+      }
+    }
+  ]
+}
