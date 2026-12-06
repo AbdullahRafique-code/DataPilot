@@ -31,6 +31,7 @@ def _init_state() -> None:
         "conversation": [],
         "cloud_consent": False,
         "consent_context": None,
+        "consent_epoch": 0,
     }
     for key, value in defaults.items():
         st.session_state.setdefault(key, value)
@@ -142,7 +143,14 @@ def _show_result(result: dict, key_prefix: str) -> None:
 def _history_for_provider(conversation: list[dict], provider: str, model: str) -> list[dict]:
     if provider == "ollama":
         return [t for t in conversation if t.get("provider") == "ollama" and t.get("status") == "answered"]
-    return []
+    epoch = st.session_state.consent_epoch
+    return [
+        t for t in conversation
+        if t.get("provider") == "deepseek"
+        and t.get("model") == model
+        and t.get("consent_epoch") == epoch
+        and t.get("status") == "answered"
+    ]
 
 
 def main() -> None:
@@ -187,6 +195,7 @@ def main() -> None:
         if consent_context != st.session_state.consent_context:
             st.session_state.consent_context = consent_context
             st.session_state.cloud_consent = False
+            st.session_state.consent_epoch += 1
 
         st.divider()
         st.subheader("Privacy")
@@ -256,7 +265,10 @@ def main() -> None:
                 history=history,
                 cloud_consent=st.session_state.cloud_consent,
             )
-        st.session_state.conversation.append({"question": clean_q, **result})
+        turn = {"question": clean_q, **result}
+        if provider == "deepseek":
+            turn["consent_epoch"] = st.session_state.consent_epoch
+        st.session_state.conversation.append(turn)
         st.rerun()
 
 

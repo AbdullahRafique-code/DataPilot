@@ -1,10 +1,11 @@
-"""Shared bounded native tool-calling loop with local Ollama inference."""
+"""Shared bounded native tool-calling loop for local Ollama and optional DeepSeek."""
 
 import json
 import os
 from time import perf_counter
 
 import httpx
+from openai import OpenAI
 import pandas as pd
 
 from tools import TOOL_SCHEMAS, dataset_schema, execute_tool
@@ -57,10 +58,7 @@ def list_ollama_models(timeout: float = 3.0) -> list[str]:
 
 
 def verify_ollama_model(model: str, timeout: float = 15.0) -> bool:
-    """Verify the Ollama model is local and supports native tool calling.
-
-    Returns True if the model advertises a thinking mode that should be disabled.
-    """
+    """Verify the Ollama model is local and supports native tool calling."""
     if not model or "cloud" in model.lower():
         raise RuntimeError("Local mode requires a local Ollama model tag.")
     try:
@@ -86,21 +84,20 @@ def verify_ollama_model(model: str, timeout: float = 15.0) -> bool:
     return "thinking" in caps
 
 
+def verify_deepseek_model(model: str | None) -> str:
+    """Validate and return a supported DeepSeek model identifier."""
+    selected = (model or os.getenv("DEEPSEEK_MODEL") or DEFAULT_DEEPSEEK_MODEL).strip()
+    if selected not in SUPPORTED_DEEPSEEK_MODELS:
+        raise ValueError(f"Unsupported DeepSeek model {selected!r}. Choose from: {', '.join(SUPPORTED_DEEPSEEK_MODELS)}.")
+    return selected
+
+
 def _chat_ollama(
-    model: str,
-    messages: list[dict],
-    tools: list[dict],
-    *,
-    disable_thinking: bool,
-    timeout: float,
+    model: str, messages: list[dict], tools: list[dict], *, disable_thinking: bool, timeout: float
 ) -> tuple[dict, list[tuple[str | None, str, dict]]]:
     payload = {
-        "model": model,
-        "messages": messages,
-        "tools": tools,
-        "stream": False,
-        "keep_alive": "15m",
-        "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 512},
+        "model": model, "messages": messages, "tools": tools, "stream": False,
+        "keep_alive": "15m", "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 512},
     }
     if disable_thinking:
         payload["think"] = False
@@ -124,8 +121,7 @@ def _chat_ollama(
     calls = []
     for entry in message.get("tool_calls") or []:
         fn = entry.get("function", {})
-        name = fn.get("name")
-        args = fn.get("arguments", {})
+        name, args = fn.get("name"), fn.get("arguments", {})
         if not isinstance(name, str) or not isinstance(args, dict):
             raise ValueError("Ollama returned a malformed tool call.")
         calls.append((entry.get("id"), name, args))
@@ -133,6 +129,53 @@ def _chat_ollama(
     assistant_msg = {"role": "assistant", "content": message.get("content") or ""}
     if message.get("tool_calls"):
         assistant_msg["tool_calls"] = message["tool_calls"]
+    return assistant_msg, calls
+
+
+def _chat_deepseek(
+    model: str, messages: list[dict], tools: list[dict], *, timeout: float
+) -> tuple[dict, list[tuple[str | None, str, dict]]]:
+    api_key = os.getenv("DEEPSEEK_API_KEY", "").strip()
+    if not api_key:
+        raise RuntimeError("Set DEEPSEEK_API_KEY in the environment before using DeepSeek.")
+
+    kwargs = {
+        "model": model,
+        "messages": messages,
+        "temperature": 0,
+        "max_tokens": 512,
+        "extra_body": {"thinking": {"type": "disabled"}},
+    }
+    if tools:
+        kwargs["tools"] = tools
+        kwargs["tool_choice"] = "auto"
+
+    try:
+        client = OpenAI(api_key=api_key, base_url=DEEPSEEK_BASE_URL, timeout=min(timeout, 90.0), max_retries=0)
+        response = client.chat.completions.create(**kwargs)
+    except Exception as exc:
+        raise RuntimeError(f"DeepSeek request failed: {type(exc).__name__}") from exc
+
+    message = response.choices[0].message
+    calls = []
+    wire_calls = []
+    for tc in message.tool_calls or []:
+        try:
+            args = json.loads(tc.function.arguments)
+        except ValueError as exc:
+            raise ValueError("DeepSeek returned invalid JSON tool arguments.") from exc
+        if not isinstance(args, dict):
+            raise ValueError("DeepSeek tool arguments must be a JSON object.")
+        calls.append((tc.id, tc.function.name, args))
+        wire_calls.append({
+            "id": tc.id,
+            "type": "function",
+            "function": {"name": tc.function.name, "arguments": tc.function.arguments},
+        })
+
+    assistant_msg = {"role": "assistant", "content": message.content}
+    if wire_calls:
+        assistant_msg["tool_calls"] = wire_calls
     return assistant_msg, calls
 
 
@@ -199,26 +242,31 @@ def run_agent(
 
     def done(status: str, answer: str, resolved_model: str) -> dict:
         return {
-            "answer": answer,
-            "status": status,
-            "trace": trace,
+            "answer": answer, "status": status, "trace": trace,
             "latency_ms": round((perf_counter() - started) * 1000),
-            "provider": provider,
-            "model": resolved_model,
+            "provider": provider, "model": resolved_model,
         }
 
+    if provider == "deepseek" and cloud_consent is not True:
+        raise PermissionError("Explicit consent is required before sending data to DeepSeek.")
     if not isinstance(question, str) or not question.strip():
         return done("clarification", "What would you like to analyze in this dataset?", model or "")
     question = question.strip()
 
-    if provider != "ollama":
+    cloud = provider == "deepseek"
+    if provider == "ollama":
+        resolved_model = (model or DEFAULT_OLLAMA_MODEL).strip()
+        try:
+            disable_thinking = verify_ollama_model(resolved_model, timeout=min(timeout, 15.0))
+        except (RuntimeError, ValueError) as exc:
+            return done("error", str(exc), resolved_model)
+    elif provider == "deepseek":
+        try:
+            resolved_model = verify_deepseek_model(model)
+        except ValueError as exc:
+            return done("error", str(exc), model or "")
+    else:
         return done("error", f"Unsupported provider: {provider!r}.", model or "")
-
-    resolved_model = (model or DEFAULT_OLLAMA_MODEL).strip()
-    try:
-        disable_thinking = verify_ollama_model(resolved_model, timeout=min(timeout, 15.0))
-    except (RuntimeError, ValueError) as exc:
-        return done("error", str(exc), resolved_model)
 
     schema_json = json.dumps(dataset_schema(df), ensure_ascii=False)
     user_prompt = (
@@ -250,20 +298,19 @@ def run_agent(
         )
 
         try:
-            assistant_msg, calls = _chat_ollama(
-                resolved_model,
-                sent_messages,
-                tools,
-                disable_thinking=disable_thinking,
-                timeout=remaining,
-            )
+            if cloud:
+                assistant_msg, calls = _chat_deepseek(resolved_model, sent_messages, tools, timeout=remaining)
+            else:
+                assistant_msg, calls = _chat_ollama(
+                    resolved_model, sent_messages, tools, disable_thinking=disable_thinking, timeout=remaining
+                )
         except TimeoutError:
             return done("limit", "The model request timed out.", resolved_model)
         except (RuntimeError, ValueError) as exc:
             return done("error", str(exc), resolved_model)
 
         if not calls:
-            status, answer = _parse_final_reply(assistant_msg["content"], has_evidence)
+            status, answer = _parse_final_reply(assistant_msg["content"] or "", has_evidence)
             return done(status, answer, resolved_model)
 
         if not tools or len(calls) > MAX_CALLS_PER_ROUND:
@@ -272,8 +319,7 @@ def run_agent(
         messages.append(assistant_msg)
         for call_id, name, args in calls:
             tool_start = perf_counter()
-            result = None
-            error = None
+            result, error = None, None
             try:
                 sig = (name, json.dumps(args, sort_keys=True))
                 if sig in attempted:
@@ -281,21 +327,21 @@ def run_agent(
                 attempted.add(sig)
                 result = execute_tool(df, name, args)
                 has_evidence = True
-                feedback_obj = prepare_tool_feedback(result, cloud=False)
+                feedback_obj = prepare_tool_feedback(result, cloud=cloud)
             except (ValueError, TypeError, ArithmeticError) as exc:
                 error = str(exc)
                 feedback_obj = {"error": error}
 
             trace.append({
-                "tool": name,
-                "arguments": args,
-                "result": result,
-                "error": error,
+                "tool": name, "arguments": args, "result": result, "error": error,
                 "latency_ms": round((perf_counter() - tool_start) * 1000),
             })
-            tool_msg = {"role": "tool", "tool_name": name, "content": json.dumps(feedback_obj, allow_nan=False)}
-            if call_id:
-                tool_msg["tool_call_id"] = call_id
+            if cloud:
+                tool_msg = {"role": "tool", "tool_call_id": call_id, "content": json.dumps(feedback_obj, allow_nan=False)}
+            else:
+                tool_msg = {"role": "tool", "tool_name": name, "content": json.dumps(feedback_obj, allow_nan=False)}
+                if call_id:
+                    tool_msg["tool_call_id"] = call_id
             messages.append(tool_msg)
 
     return done("limit", "Reached the maximum number of tool-calling rounds.", resolved_model)

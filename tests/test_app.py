@@ -83,6 +83,35 @@ def test_app_upload_preview_auto_analysis_chat_and_clear(fake_local_agent):
     assert at.session_state["dataset"] is None
 
 
+def test_app_resets_cloud_consent_on_dataset_and_provider_changes(fake_local_agent):
+    at = AppTest.from_file(APP_PATH, default_timeout=20).run()
+    _upload(at, "sample.csv", SAMPLE_CSV)
+    at.run()
+
+    at.chat_input(key="chat_question").set_value("Local question").run()
+    at.selectbox(key="provider_choice").set_value("DeepSeek (cloud)").run()
+    assert at.checkbox(key="cloud_consent").value is False
+    assert at.button(key="run_auto").proto.disabled
+    assert at.chat_input(key="chat_question").proto.disabled
+
+    at.checkbox(key="cloud_consent").set_value(True).run()
+    assert not at.chat_input(key="chat_question").proto.disabled
+    at.chat_input(key="chat_question").set_value("Cloud question").run()
+    assert fake_local_agent[-1][2] == "deepseek"
+    assert fake_local_agent[-1][4] == []  # Local history must not be sent to DeepSeek.
+    assert fake_local_agent[-1][5] is True
+
+    # Switching model resets consent.
+    at.selectbox(key="deepseek_model").set_value("deepseek-v4-pro").run()
+    assert at.checkbox(key="cloud_consent").value is False
+
+    # Re-consenting and uploading a new dataset resets consent.
+    at.checkbox(key="cloud_consent").set_value(True).run()
+    _upload(at, "sample2.csv", b"col\n1\n2\n")
+    at.run()
+    assert at.checkbox(key="cloud_consent").value is False
+
+
 def test_app_supports_semicolon_delimiter(fake_local_agent):
     at = AppTest.from_file(APP_PATH, default_timeout=20).run()
     at.selectbox(key="csv_delimiter").set_value(";").run()

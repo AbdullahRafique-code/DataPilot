@@ -165,3 +165,61 @@ def test_agent_handles_clarification_and_unsupported(monkeypatch, text, expected
     )
     res = agent.run_agent(_sample_df(), "Analyze")
     assert res["status"] == expected
+
+
+def test_deepseek_requires_explicit_consent_and_api_key(monkeypatch):
+    with pytest.raises(PermissionError, match="consent"):
+        agent.run_agent(_sample_df(), "Mean score?", provider="deepseek", cloud_consent=False)
+
+    monkeypatch.delenv("DEEPSEEK_API_KEY", raising=False)
+    res = agent.run_agent(_sample_df(), "Mean score?", provider="deepseek", cloud_consent=True)
+    assert res["status"] == "error"
+    assert "DEEPSEEK_API_KEY" in res["answer"]
+
+
+def test_deepseek_round_trip_and_raw_row_redaction(monkeypatch):
+    sent_payloads = []
+
+    class FakeFunction:
+        def __init__(self, name, arguments):
+            self.name = name
+            self.arguments = arguments
+
+    class FakeToolCall:
+        def __init__(self, cid, name, arguments):
+            self.id = cid
+            self.function = FakeFunction(name, arguments)
+
+    class FakeMessage:
+        def __init__(self, content, tool_calls=None):
+            self.content = content
+            self.tool_calls = tool_calls
+
+    replies = iter([
+        FakeMessage(None, [FakeToolCall("call-1", "query_table", json.dumps({"limit": 5}))]),
+        FakeMessage("The table has 3 matching rows."),
+    ])
+
+    class FakeCompletions:
+        def create(self, **kwargs):
+            sent_payloads.append(kwargs)
+            msg = next(replies)
+            return type("Resp", (), {"choices": [type("Choice", (), {"message": msg})()]})()
+
+    class FakeOpenAI:
+        def __init__(self, **kwargs):
+            self.chat = type("Chat", (), {"completions": FakeCompletions()})()
+
+    monkeypatch.setenv("DEEPSEEK_API_KEY", "test-key")
+    monkeypatch.setattr(agent, "OpenAI", FakeOpenAI)
+
+    df = pd.DataFrame({"secret_name": ["alice_private", "bob_private", "carol_private"], "score": [1, 2, 3]})
+    res = agent.run_agent(df, "Preview rows", provider="deepseek", model="deepseek-flash", cloud_consent=True)
+
+    assert res["status"] == "answered"
+    assert len(sent_payloads) == 2
+    serialized_to_cloud = json.dumps(sent_payloads[1]["messages"])
+    assert "alice_private" not in serialized_to_cloud
+    assert "bob_private" not in serialized_to_cloud
+    assert "carol_private" not in serialized_to_cloud
+
