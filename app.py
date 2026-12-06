@@ -1,4 +1,4 @@
-"""Simple synchronous Streamlit interface for DataPilot-Lite."""
+"""Simple synchronous Streamlit interface for DataPilot."""
 
 from hashlib import sha256
 
@@ -154,9 +154,9 @@ def _history_for_provider(conversation: list[dict], provider: str, model: str) -
 
 
 def main() -> None:
-    st.set_page_config(page_title="DataPilot-Lite", layout="wide")
+    st.set_page_config(page_title="DataPilot", layout="wide")
     _init_state()
-    st.title("DataPilot-Lite")
+    st.title("DataPilot")
 
     with st.sidebar:
         st.header("Data & Model")

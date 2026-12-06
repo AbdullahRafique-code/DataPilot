@@ -56,7 +56,7 @@ def fake_local_agent(monkeypatch):
 def test_app_upload_preview_auto_analysis_chat_and_clear(fake_local_agent):
     at = AppTest.from_file(APP_PATH, default_timeout=20).run()
     assert not at.exception
-    assert at.title[0].value == "DataPilot-Lite"
+    assert at.title[0].value == "DataPilot"
     assert at.selectbox(key="provider_choice").value == "Ollama (local)"
 
     _upload(at, "sample.csv", SAMPLE_CSV)

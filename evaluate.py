@@ -284,7 +284,7 @@ def summarize_report(report: dict) -> dict:
 
 
 def main(argv: list[str] | None = None) -> int:
-    parser = argparse.ArgumentParser(description="Run or compare DataPilot-Lite benchmarks.")
+    parser = argparse.ArgumentParser(description="Run or compare DataPilot benchmarks.")
     parser.add_argument("--provider", choices=("ollama", "deepseek"), default="ollama")
     parser.add_argument("--model", default=None)
     parser.add_argument("--split", choices=("dev", "heldout", "all"), default="dev")
