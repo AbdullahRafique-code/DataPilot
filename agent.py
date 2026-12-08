@@ -14,6 +14,7 @@ from tools import TOOL_SCHEMAS, dataset_schema, execute_tool
 
 OLLAMA_BASE_URL = "http://127.0.0.1:11434"
 DEFAULT_OLLAMA_MODEL = os.getenv("DATAPILOT_OLLAMA_MODEL", "gemma4:e4b")
+DEFAULT_KEEP_ALIVE = "15m"
 DEEPSEEK_BASE_URL = "https://api.deepseek.com"
 DEFAULT_DEEPSEEK_MODEL = "deepseek-flash"
 SUPPORTED_DEEPSEEK_MODELS = ("deepseek-flash", "deepseek-v4-pro")
@@ -82,6 +83,23 @@ def list_ollama_models(timeout: float = 3.0) -> list[str]:
         return []
 
 
+def _is_model_loaded(model: str, loaded: list[str]) -> bool:
+    return model in loaded or (":" not in model and f"{model}:latest" in loaded)
+
+
+def list_loaded_ollama_models(timeout: float = 3.0) -> list[str] | None:
+    """Return local Ollama models currently loaded in memory (/api/ps), or None if unreachable."""
+    try:
+        with _ollama_client(timeout) as client:
+            resp = client.get("/api/ps")
+            body = _ollama_json(resp)
+            models = body.get("models", [])
+            names = [m.get("name") or m.get("model") for m in models if isinstance(m, dict)]
+            return sorted(n for n in names if isinstance(n, str) and n)
+    except (httpx.HTTPError, RuntimeError, ValueError, KeyError):
+        return None
+
+
 def verify_ollama_model(model: str, timeout: float = 15.0) -> bool:
     """Verify the Ollama model is local and supports native tool calling."""
     if not model or "cloud" in model.lower():
@@ -109,13 +127,83 @@ def verify_ollama_model(model: str, timeout: float = 15.0) -> bool:
     return "thinking" in caps
 
 
-def initialize_local_model(model: str, timeout: float = 600.0) -> dict:
-    """Verify and synchronously warm-load a local Ollama model."""
+def get_local_model_status(model: str, timeout: float = 5.0) -> dict:
+    """Check local model availability and current /api/ps memory residency without loading it."""
     resolved = (model or DEFAULT_OLLAMA_MODEL).strip()
     if not resolved:
-        return {"ready": False, "model": "", "disable_thinking": False, "error": "No local Ollama model tag selected."}
+        return {
+            "available": False,
+            "loaded": False,
+            "ready": False,
+            "state": "unavailable",
+            "model": "",
+            "disable_thinking": False,
+            "error": "No local Ollama model tag selected.",
+        }
+    try:
+        disable_thinking = verify_ollama_model(resolved, timeout=timeout)
+    except (RuntimeError, ValueError) as exc:
+        return {
+            "available": False,
+            "loaded": False,
+            "ready": False,
+            "state": "unavailable",
+            "model": resolved,
+            "disable_thinking": False,
+            "error": str(exc),
+        }
+
+    loaded_models = list_loaded_ollama_models(timeout=timeout)
+    if loaded_models is None:
+        return {
+            "available": False,
+            "loaded": False,
+            "ready": False,
+            "state": "unavailable",
+            "model": resolved,
+            "disable_thinking": False,
+            "error": f"Could not reach local Ollama /api/ps at {OLLAMA_BASE_URL}.",
+        }
+    is_loaded = _is_model_loaded(resolved, loaded_models)
+    return {
+        "available": True,
+        "loaded": is_loaded,
+        "ready": is_loaded,
+        "state": "loaded" if is_loaded else "unloaded",
+        "model": resolved,
+        "disable_thinking": disable_thinking,
+        "error": None,
+    }
+
+
+def initialize_local_model(
+    model: str, timeout: float = 600.0, *, keep_alive: str | int = DEFAULT_KEEP_ALIVE
+) -> dict:
+    """Verify and synchronously warm-load a local Ollama model if not already resident."""
+    resolved = (model or DEFAULT_OLLAMA_MODEL).strip()
+    if not resolved:
+        return {
+            "available": False,
+            "loaded": False,
+            "ready": False,
+            "state": "unavailable",
+            "model": "",
+            "disable_thinking": False,
+            "error": "No local Ollama model tag selected.",
+        }
     try:
         disable_thinking = verify_ollama_model(resolved, timeout=min(timeout, 15.0))
+        loaded = list_loaded_ollama_models(timeout=min(timeout, 5.0))
+        if loaded is not None and _is_model_loaded(resolved, loaded):
+            return {
+                "available": True,
+                "loaded": True,
+                "ready": True,
+                "state": "loaded",
+                "model": resolved,
+                "disable_thinking": disable_thinking,
+                "error": None,
+            }
         with _ollama_client(timeout) as client:
             resp = client.post(
                 "/api/chat",
@@ -123,23 +211,66 @@ def initialize_local_model(model: str, timeout: float = 600.0) -> dict:
                     "model": resolved,
                     "messages": [],
                     "stream": False,
-                    "keep_alive": "15m",
+                    "keep_alive": keep_alive,
                     "options": {"num_ctx": 4096},
                 },
             )
             body = _ollama_json(resp)
         if not body.get("done"):
             raise RuntimeError(f"Ollama did not finish loading model {resolved!r}.")
-        return {"ready": True, "model": resolved, "disable_thinking": disable_thinking, "error": None}
+        return {
+            "available": True,
+            "loaded": True,
+            "ready": True,
+            "state": "loaded",
+            "model": resolved,
+            "disable_thinking": disable_thinking,
+            "error": None,
+        }
     except httpx.TimeoutException:
         return {
+            "available": False,
+            "loaded": False,
             "ready": False,
+            "state": "unavailable",
             "model": resolved,
             "disable_thinking": False,
             "error": f"Timed out while loading local model {resolved!r}.",
         }
     except (httpx.HTTPError, RuntimeError, ValueError) as exc:
-        return {"ready": False, "model": resolved, "disable_thinking": False, "error": str(exc)}
+        return {
+            "available": False,
+            "loaded": False,
+            "ready": False,
+            "state": "unavailable",
+            "model": resolved,
+            "disable_thinking": False,
+            "error": str(exc),
+        }
+
+
+def unload_local_model(model: str, timeout: float = 30.0) -> dict:
+    """Unload a local Ollama model from memory using keep_alive=0 without deleting disk weights."""
+    resolved = (model or DEFAULT_OLLAMA_MODEL).strip()
+    if not resolved:
+        return {"unloaded": False, "state": "unavailable", "model": "", "error": "No local Ollama model tag selected."}
+    try:
+        with _ollama_client(timeout) as client:
+            resp = client.post(
+                "/api/chat",
+                json={"model": resolved, "messages": [], "stream": False, "keep_alive": 0},
+            )
+            _ollama_json(resp)
+        loaded = list_loaded_ollama_models(timeout=min(timeout, 5.0))
+        still_loaded = loaded is not None and _is_model_loaded(resolved, loaded)
+        return {
+            "unloaded": not still_loaded,
+            "state": "loaded" if still_loaded else "unloaded",
+            "model": resolved,
+            "error": None,
+        }
+    except (httpx.HTTPError, RuntimeError, ValueError) as exc:
+        return {"unloaded": False, "state": "unavailable", "model": resolved, "error": str(exc)}
 
 
 def verify_deepseek_model(model: str | None) -> str:
@@ -151,11 +282,17 @@ def verify_deepseek_model(model: str | None) -> str:
 
 
 def _chat_ollama(
-    model: str, messages: list[dict], tools: list[dict], *, disable_thinking: bool, timeout: float
+    model: str,
+    messages: list[dict],
+    tools: list[dict],
+    *,
+    disable_thinking: bool,
+    timeout: float,
+    keep_alive: str | int = DEFAULT_KEEP_ALIVE,
 ) -> tuple[dict, list[tuple[str | None, str, dict]]]:
     payload = {
         "model": model, "messages": messages, "tools": tools, "stream": False,
-        "keep_alive": "15m", "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 512},
+        "keep_alive": keep_alive, "options": {"temperature": 0, "num_ctx": 4096, "num_predict": 512},
     }
     if disable_thinking:
         payload["think"] = False
@@ -346,6 +483,7 @@ def generate_dataset_overview(
     *,
     cloud_consent: bool = False,
     disable_thinking: bool | None = None,
+    keep_loaded: bool = True,
     timeout: float = 600.0,
 ) -> dict:
     """Generate a single-turn initial dataset explanation from pre-computed schema and profile."""
@@ -387,10 +525,12 @@ def generate_dataset_overview(
         },
     ]
 
+    called_local = False
     try:
         if cloud:
             assistant_msg, _ = _chat_deepseek(resolved_model, messages, [], timeout=timeout)
         else:
+            called_local = True
             assistant_msg, _ = _chat_ollama(
                 resolved_model, messages, [], disable_thinking=use_no_think, timeout=timeout
             )
@@ -398,6 +538,9 @@ def generate_dataset_overview(
         return done("limit", "The initial dataset overview request timed out.", resolved_model)
     except (RuntimeError, ValueError) as exc:
         return done("error", str(exc), resolved_model)
+    finally:
+        if not cloud and not keep_loaded and called_local:
+            unload_local_model(resolved_model)
 
     raw_text = _sanitize_raw_response(assistant_msg.get("content") or "")
     if not raw_text:
@@ -413,6 +556,7 @@ def run_agent(
     history: list[dict] | None = None,
     max_rounds: int = MAX_ROUNDS,
     cloud_consent: bool = False,
+    keep_loaded: bool = True,
     timeout: float = 600.0,
 ) -> dict:
     """Run a bounded native tool-calling loop and return answer, status, and trace."""
@@ -456,76 +600,82 @@ def run_agent(
     attempted = set()
     has_evidence = False
     has_chart = False
+    called_local = False
 
-    for round_idx in range(max_rounds + 1):
-        remaining = timeout - (perf_counter() - started)
-        if remaining <= 0:
-            return done("limit", "The analysis timed out.", resolved_model)
+    try:
+        for round_idx in range(max_rounds + 1):
+            remaining = timeout - (perf_counter() - started)
+            if remaining <= 0:
+                return done("limit", "The analysis timed out.", resolved_model)
 
-        tools = TOOL_SCHEMAS if round_idx < max_rounds else []
-        sent_messages = (
-            messages
-            if tools
-            else [*messages, {"role": "user", "content": "Tool budget reached. Answer using only the tool results above, or reply with UNSUPPORTED:."}]
-        )
+            tools = TOOL_SCHEMAS if round_idx < max_rounds else []
+            sent_messages = (
+                messages
+                if tools
+                else [*messages, {"role": "user", "content": "Tool budget reached. Answer using only the tool results above, or reply with UNSUPPORTED:."}]
+            )
 
-        try:
-            if cloud:
-                assistant_msg, calls = _chat_deepseek(resolved_model, sent_messages, tools, timeout=remaining)
-            else:
-                assistant_msg, calls = _chat_ollama(
-                    resolved_model, sent_messages, tools, disable_thinking=disable_thinking, timeout=remaining
-                )
-        except TimeoutError:
-            return done("limit", "The model request timed out.", resolved_model)
-        except (RuntimeError, ValueError) as exc:
-            return done("error", str(exc), resolved_model)
-
-        raw_text = _sanitize_raw_response(assistant_msg.get("content") or "")
-        if raw_text or not calls:
-            last_raw_response = raw_text
-
-        if not calls:
-            status, answer = _parse_final_reply(assistant_msg["content"] or "", has_evidence, has_chart=has_chart)
-            return done(status, answer, resolved_model)
-
-        if not tools or len(calls) > MAX_CALLS_PER_ROUND:
-            return done("limit", "Tool-call limit reached before completing the answer.", resolved_model)
-
-        messages.append(assistant_msg)
-        for call_id, name, args in calls:
-            tool_start = perf_counter()
-            result, error = None, None
             try:
-                sig = (name, json.dumps(args, sort_keys=True))
-                if sig in attempted:
-                    raise ValueError("This exact tool call was already made. Use its output or try different arguments.")
-                attempted.add(sig)
-                result = execute_tool(df, name, args)
-                has_evidence = True
-                if name == "create_chart":
-                    has_chart = True
-                feedback_obj = prepare_tool_feedback(result, cloud=cloud)
-            except (ValueError, TypeError, ArithmeticError) as exc:
-                error = str(exc)
-                feedback_obj = {"error": error}
+                if cloud:
+                    assistant_msg, calls = _chat_deepseek(resolved_model, sent_messages, tools, timeout=remaining)
+                else:
+                    called_local = True
+                    assistant_msg, calls = _chat_ollama(
+                        resolved_model, sent_messages, tools, disable_thinking=disable_thinking, timeout=remaining
+                    )
+            except TimeoutError:
+                return done("limit", "The model request timed out.", resolved_model)
+            except (RuntimeError, ValueError) as exc:
+                return done("error", str(exc), resolved_model)
 
-            trace.append({
-                "tool": name, "arguments": args, "result": result, "error": error,
-                "latency_ms": round((perf_counter() - tool_start) * 1000),
-            })
-            if cloud:
-                tool_msg = {"role": "tool", "tool_call_id": call_id, "content": json.dumps(feedback_obj, allow_nan=False)}
-            else:
-                tool_msg = {"role": "tool", "tool_name": name, "content": json.dumps(feedback_obj, allow_nan=False)}
-                if call_id:
-                    tool_msg["tool_call_id"] = call_id
-            messages.append(tool_msg)
+            raw_text = _sanitize_raw_response(assistant_msg.get("content") or "")
+            if raw_text or not calls:
+                last_raw_response = raw_text
 
-        if round_idx + 1 < max_rounds:
-            messages.append({
-                "role": "user",
-                "content": "Use the tool results above to answer the user's request clearly, or call another tool if needed.",
-            })
+            if not calls:
+                status, answer = _parse_final_reply(assistant_msg["content"] or "", has_evidence, has_chart=has_chart)
+                return done(status, answer, resolved_model)
 
-    return done("limit", "Reached the maximum number of tool-calling rounds.", resolved_model)
+            if not tools or len(calls) > MAX_CALLS_PER_ROUND:
+                return done("limit", "Tool-call limit reached before completing the answer.", resolved_model)
+
+            messages.append(assistant_msg)
+            for call_id, name, args in calls:
+                tool_start = perf_counter()
+                result, error = None, None
+                try:
+                    sig = (name, json.dumps(args, sort_keys=True))
+                    if sig in attempted:
+                        raise ValueError("This exact tool call was already made. Use its output or try different arguments.")
+                    attempted.add(sig)
+                    result = execute_tool(df, name, args)
+                    has_evidence = True
+                    if name == "create_chart":
+                        has_chart = True
+                    feedback_obj = prepare_tool_feedback(result, cloud=cloud)
+                except (ValueError, TypeError, ArithmeticError) as exc:
+                    error = str(exc)
+                    feedback_obj = {"error": error}
+
+                trace.append({
+                    "tool": name, "arguments": args, "result": result, "error": error,
+                    "latency_ms": round((perf_counter() - tool_start) * 1000),
+                })
+                if cloud:
+                    tool_msg = {"role": "tool", "tool_call_id": call_id, "content": json.dumps(feedback_obj, allow_nan=False)}
+                else:
+                    tool_msg = {"role": "tool", "tool_name": name, "content": json.dumps(feedback_obj, allow_nan=False)}
+                    if call_id:
+                        tool_msg["tool_call_id"] = call_id
+                messages.append(tool_msg)
+
+            if round_idx + 1 < max_rounds:
+                messages.append({
+                    "role": "user",
+                    "content": "Use the tool results above to answer the user's request clearly, or call another tool if needed.",
+                })
+
+        return done("limit", "Reached the maximum number of tool-calling rounds.", resolved_model)
+    finally:
+        if not cloud and not keep_loaded and called_local:
+            unload_local_model(resolved_model)

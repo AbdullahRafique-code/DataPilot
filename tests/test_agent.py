@@ -351,12 +351,30 @@ def test_initialize_local_model_success_and_failure(monkeypatch):
             return Resp()
 
     monkeypatch.setattr(agent, "verify_ollama_model", lambda model, timeout: True)
+    monkeypatch.setattr(agent, "list_loaded_ollama_models", lambda timeout=5.0: [])
     monkeypatch.setattr(agent, "_ollama_client", lambda timeout: FakeClient({"done": True}))
     ok = agent.initialize_local_model("gemma4:e4b")
-    assert ok == {"ready": True, "model": "gemma4:e4b", "disable_thinking": True, "error": None}
+    assert ok == {
+        "available": True,
+        "loaded": True,
+        "ready": True,
+        "state": "loaded",
+        "model": "gemma4:e4b",
+        "disable_thinking": True,
+        "error": None,
+    }
     assert posted[0][0] == "/api/chat"
     assert posted[0][1]["messages"] == []
+    assert posted[0][1]["keep_alive"] == agent.DEFAULT_KEEP_ALIVE
 
+    # Already resident in /api/ps -> skips reload request.
+    monkeypatch.setattr(agent, "list_loaded_ollama_models", lambda timeout=5.0: ["gemma4:e4b"])
+    posted.clear()
+    already = agent.initialize_local_model("gemma4:e4b")
+    assert already["state"] == "loaded"
+    assert posted == []
+
+    monkeypatch.setattr(agent, "list_loaded_ollama_models", lambda timeout=5.0: [])
     monkeypatch.setattr(
         agent,
         "_ollama_client",
@@ -367,11 +385,13 @@ def test_initialize_local_model_success_and_failure(monkeypatch):
     )
     oom = agent.initialize_local_model("gemma4:e4b")
     assert oom["ready"] is False
+    assert oom["state"] == "unavailable"
     assert oom["error"] == "model requires more system memory (6.7 GiB) than is available (5.3 GiB)"
 
     monkeypatch.setattr(agent, "_ollama_client", lambda timeout: FakeClient({}, should_fail=True))
     timed_out = agent.initialize_local_model("gemma4:e4b")
     assert timed_out["ready"] is False
+    assert timed_out["state"] == "unavailable"
     assert "Timed out" in timed_out["error"]
 
     def fail_verify(model, timeout):
@@ -380,6 +400,7 @@ def test_initialize_local_model_success_and_failure(monkeypatch):
     monkeypatch.setattr(agent, "verify_ollama_model", fail_verify)
     offline = agent.initialize_local_model("gemma4:e4b")
     assert offline["ready"] is False
+    assert offline["state"] == "unavailable"
     assert "Ollama offline" in offline["error"]
 
 
@@ -406,5 +427,87 @@ def test_generate_dataset_overview_single_turn_and_cloud_consent(monkeypatch):
 
     with pytest.raises(PermissionError, match="consent"):
         agent.generate_dataset_overview(df, profile, provider="deepseek", cloud_consent=False)
+
+
+def test_ps_residency_unload_and_on_demand_cleanup(monkeypatch):
+    posted = []
+    loaded_state = ["qwen3:0.6b"]
+
+    class FakeClient:
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def get(self, path):
+            class Resp:
+                is_error = False
+
+                def raise_for_status(self):
+                    pass
+
+                def json(self):
+                    return {"models": [{"name": n} for n in loaded_state]}
+
+            return Resp()
+
+        def post(self, path, json):
+            posted.append((path, json))
+            if json.get("keep_alive") == 0:
+                loaded_state.clear()
+
+            class Resp:
+                is_error = False
+
+                def raise_for_status(self):
+                    pass
+
+                def json(self):
+                    return {"done": True}
+
+            return Resp()
+
+    monkeypatch.setattr(agent, "_ollama_client", lambda timeout: FakeClient())
+    monkeypatch.setattr(agent, "verify_ollama_model", lambda model, timeout: True)
+
+    assert agent.list_loaded_ollama_models() == ["qwen3:0.6b"]
+    loaded_status = agent.get_local_model_status("qwen3:0.6b")
+    assert loaded_status["state"] == "loaded"
+    assert loaded_status["available"] is True
+
+    unload_res = agent.unload_local_model("qwen3:0.6b")
+    assert unload_res["unloaded"] is True
+    assert unload_res["state"] == "unloaded"
+    assert posted[0] == ("/api/chat", {"model": "qwen3:0.6b", "messages": [], "stream": False, "keep_alive": 0})
+    assert agent.get_local_model_status("qwen3:0.6b")["state"] == "unloaded"
+
+    # Multi-round agent with keep_loaded=False must NOT unload between rounds, only once at the end.
+    unloads = []
+    monkeypatch.setattr(agent, "unload_local_model", lambda m: unloads.append(m) or {"unloaded": True, "state": "unloaded", "model": m, "error": None})
+    replies = iter([
+        ({"role": "assistant", "content": ""}, [("c1", "column_statistics", {"column": "score"})]),
+        ({"role": "assistant", "content": ""}, [("c2", "detect_outliers", {"column": "score"})]),
+        ({"role": "assistant", "content": "The mean score is 5.0 with 0 outliers."}, []),
+    ])
+
+    def chat_with_check(*args, **kwargs):
+        assert unloads == []  # Still resident across all tool rounds!
+        return next(replies)
+
+    monkeypatch.setattr(agent, "_chat_ollama", chat_with_check)
+    res = agent.run_agent(_sample_df(), "Mean score and outliers?", model="qwen3:0.6b", keep_loaded=False)
+    assert res["status"] == "answered"
+    assert len(res["trace"]) == 2
+    assert unloads == ["qwen3:0.6b"]
+
+    unloads.clear()
+    from tools import execute_tool
+    df = _sample_df()
+    prof = execute_tool(df, "profile_dataset", {})
+    monkeypatch.setattr(agent, "_chat_ollama", lambda *a, **kw: ({"role": "assistant", "content": "Overview text."}, []))
+    ov = agent.generate_dataset_overview(df, prof, model="qwen3:0.6b", keep_loaded=False)
+    assert ov["status"] == "overview"
+    assert unloads == ["qwen3:0.6b"]
 
 

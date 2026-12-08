@@ -10,10 +10,14 @@ from agent import (
     DEFAULT_DEEPSEEK_MODEL,
     DEFAULT_OLLAMA_MODEL,
     SUPPORTED_DEEPSEEK_MODELS,
+    _is_model_loaded,
     generate_dataset_overview,
+    get_local_model_status,
     initialize_local_model,
+    list_loaded_ollama_models,
     list_ollama_models,
     run_agent,
+    unload_local_model,
 )
 from tools import build_figure, execute_tool, load_csv
 
@@ -32,6 +36,8 @@ def _init_state() -> None:
         "auto_result": None,
         "overview_cache": {},
         "model_status": {},
+        "keep_loaded_pref": True,
+        "last_memory_sync": None,
         "conversation": [],
         "cloud_consent": False,
         "consent_context": None,
@@ -170,6 +176,27 @@ def _history_for_provider(conversation: list[dict], provider: str, model: str) -
     ]
 
 
+def _render_model_status(slot, provider: str, model: str, mstatus: dict, cloud_consent: bool) -> None:
+    if provider == "deepseek":
+        if cloud_consent:
+            slot.info(f"Status: Ready (cloud) · `{model}`")
+        else:
+            slot.info(f"Status: Waiting for consent · `{model}`")
+        return
+
+    state = mstatus.get("state", "unavailable")
+    if state == "loading":
+        slot.info(f"Status: Loading `{model}` into memory...")
+    elif state == "unloading":
+        slot.info(f"Status: Unloading `{model}` from memory...")
+    elif state == "loaded":
+        slot.success(f"Status: Loaded · `{model}` is resident in local memory.")
+    elif state == "unloaded":
+        slot.info(f"Status: Unloaded · `{model}` will load on demand and unload after each AI request.")
+    else:
+        slot.error(f"Status: Unavailable (`{model}`) · {mstatus.get('error', 'Local Ollama model is unavailable.')}")
+
+
 def main() -> None:
     st.set_page_config(page_title="DataPilot", layout="wide")
     _init_state()
@@ -201,6 +228,12 @@ def main() -> None:
         provider = "deepseek" if provider_label == DEEPSEEK_LABEL else "ollama"
         if provider == "ollama":
             model = st.text_input("Ollama model tag", value=DEFAULT_OLLAMA_MODEL, key="ollama_model").strip()
+            keep_model_loaded = st.toggle(
+                "Keep model loaded in memory",
+                value=st.session_state.keep_loaded_pref,
+                key="keep_model_loaded",
+            )
+            st.session_state.keep_loaded_pref = keep_model_loaded
             installed = list_ollama_models()
             if installed:
                 st.caption("Installed local tags: " + ", ".join(installed))
@@ -208,6 +241,7 @@ def main() -> None:
                 st.caption("Local inference uses Ollama at 127.0.0.1:11434.")
         else:
             model = st.selectbox("DeepSeek model", list(SUPPORTED_DEEPSEEK_MODELS), key="deepseek_model")
+            keep_model_loaded = False
 
         consent_context = (st.session_state.dataset_sig, provider, model)
         if consent_context != st.session_state.consent_context:
@@ -233,31 +267,61 @@ def main() -> None:
     if provider == "ollama":
         if not model:
             st.subheader("Active model: none selected")
-            st.warning("Enter a local Ollama model tag in the sidebar.")
-            local_ready = False
-            disable_thinking = None
+            model_status_slot = st.empty()
+            model_status_slot.warning("Status: Unavailable · Enter a local Ollama model tag in the sidebar.")
+            mstatus = {"available": False, "loaded": False, "state": "unavailable", "error": "No model selected."}
         else:
             st.subheader(f"Active model: {model} (Ollama · local)")
-            if model not in st.session_state.model_status:
-                with st.spinner(f"Initializing local model `{model}`..."):
-                    st.session_state.model_status[model] = initialize_local_model(model)
-            mstatus = st.session_state.model_status[model]
-            local_ready = bool(mstatus.get("ready"))
-            disable_thinking = mstatus.get("disable_thinking")
-            if local_ready:
-                st.success(f"Model ready: `{model}` is loaded locally.")
+            model_status_slot = st.empty()
+            sync_key = (model, keep_model_loaded)
+            if sync_key != st.session_state.last_memory_sync or model not in st.session_state.model_status:
+                status = get_local_model_status(model)
+                if keep_model_loaded and status.get("state") == "unloaded":
+                    _render_model_status(model_status_slot, provider, model, {"state": "loading"}, False)
+                    status = initialize_local_model(model)
+                elif not keep_model_loaded and status.get("state") == "loaded":
+                    _render_model_status(model_status_slot, provider, model, {"state": "unloading"}, False)
+                    unload_local_model(model)
+                    status = get_local_model_status(model)
+                st.session_state.model_status[model] = status
+                st.session_state.last_memory_sync = sync_key
             else:
-                st.error(f"Model unavailable (`{model}`): {mstatus.get('error')}")
+                status = st.session_state.model_status[model]
+                if status.get("available"):
+                    loaded_models = list_loaded_ollama_models()
+                    if loaded_models is None:
+                        status = {
+                            **status,
+                            "available": False,
+                            "loaded": False,
+                            "ready": False,
+                            "state": "unavailable",
+                            "error": "Could not reach local Ollama /api/ps.",
+                        }
+                    else:
+                        is_loaded = _is_model_loaded(model, loaded_models)
+                        status = {
+                            **status,
+                            "loaded": is_loaded,
+                            "ready": is_loaded,
+                            "state": "loaded" if is_loaded else "unloaded",
+                        }
+                    st.session_state.model_status[model] = status
+
+            mstatus = st.session_state.model_status[model]
+            _render_model_status(model_status_slot, provider, model, mstatus, False)
+            if mstatus.get("state") == "unavailable":
                 if st.button("Retry model initialization", key="retry_model_init"):
                     st.session_state.model_status.pop(model, None)
+                    st.session_state.last_memory_sync = None
                     st.rerun()
+        local_available = bool(mstatus.get("available"))
+        disable_thinking = mstatus.get("disable_thinking")
     else:
         st.subheader(f"Active model: {model} (DeepSeek · cloud)")
-        if st.session_state.cloud_consent:
-            st.info(f"Cloud model `{model}` ready (consent granted).")
-        else:
-            st.info(f"Cloud model `{model}` selected · waiting for explicit consent in the sidebar.")
-        local_ready = False
+        model_status_slot = st.empty()
+        _render_model_status(model_status_slot, provider, model, {}, st.session_state.cloud_consent)
+        local_available = False
         disable_thinking = None
 
     if st.session_state.upload_error:
@@ -267,30 +331,47 @@ def main() -> None:
         st.info("Upload a CSV file from the sidebar to begin analyzing.")
         return
 
-    _show_overview(dataset)
     cloud_blocked = provider == "deepseek" and not st.session_state.cloud_consent
-    action_disabled = cloud_blocked or (provider == "ollama" and not local_ready)
+    action_disabled = cloud_blocked or (provider == "ollama" and not local_available)
+    overview_key = (st.session_state.dataset_sig, provider, model)
+
+    overview_slot = st.empty() if analyze_on_upload else None
+    if overview_slot is not None:
+        if overview_key in st.session_state.overview_cache:
+            with overview_slot.container():
+                st.subheader("Initial AI overview")
+                _show_result(st.session_state.overview_cache[overview_key], "initial_overview")
+        elif not action_disabled:
+            overview_slot.info("Generating initial AI dataset explanation...")
+
+    _show_overview(dataset)
     if cloud_blocked:
         st.info("Confirm DeepSeek consent in the sidebar before running cloud analysis.")
 
-    overview_key = (st.session_state.dataset_sig, provider, model)
     if analyze_on_upload and not action_disabled and overview_key not in st.session_state.overview_cache:
-        with st.spinner("Generating initial dataset overview..."):
-            st.session_state.overview_cache[overview_key] = generate_dataset_overview(
-                dataset["df"],
-                dataset["profile"],
-                dataset_name=dataset["name"],
-                provider=provider,
-                model=model,
-                cloud_consent=st.session_state.cloud_consent,
-                disable_thinking=disable_thinking,
-            )
-    if analyze_on_upload and overview_key in st.session_state.overview_cache:
-        st.subheader("Initial AI overview")
-        _show_result(st.session_state.overview_cache[overview_key], "initial_overview")
+        if provider == "ollama" and not st.session_state.model_status.get(model, {}).get("loaded"):
+            _render_model_status(model_status_slot, provider, model, {"state": "loading"}, False)
+        st.session_state.overview_cache[overview_key] = generate_dataset_overview(
+            dataset["df"],
+            dataset["profile"],
+            dataset_name=dataset["name"],
+            provider=provider,
+            model=model,
+            cloud_consent=st.session_state.cloud_consent,
+            disable_thinking=disable_thinking,
+            keep_loaded=keep_model_loaded,
+        )
+        with overview_slot.container():
+            st.subheader("Initial AI overview")
+            _show_result(st.session_state.overview_cache[overview_key], "initial_overview")
+        if provider == "ollama":
+            st.session_state.model_status[model] = get_local_model_status(model)
+            _render_model_status(model_status_slot, provider, model, st.session_state.model_status[model], False)
 
     st.header("Automatic analysis")
     if st.button("Run Automatic Analysis", key="run_auto", disabled=action_disabled):
+        if provider == "ollama" and not st.session_state.model_status.get(model, {}).get("loaded"):
+            _render_model_status(model_status_slot, provider, model, {"state": "loading"}, False)
         with st.spinner("Running automatic analysis..."):
             st.session_state.auto_result = run_agent(
                 dataset["df"],
@@ -298,7 +379,11 @@ def main() -> None:
                 provider=provider,
                 model=model,
                 cloud_consent=st.session_state.cloud_consent,
+                keep_loaded=keep_model_loaded,
             )
+        if provider == "ollama":
+            st.session_state.model_status[model] = get_local_model_status(model)
+            _render_model_status(model_status_slot, provider, model, st.session_state.model_status[model], False)
     if st.session_state.auto_result is not None:
         _show_result(st.session_state.auto_result, "auto")
 
@@ -321,6 +406,8 @@ def main() -> None:
     if question and question.strip() and not action_disabled:
         clean_q = question.strip()
         history = _history_for_provider(st.session_state.conversation, provider, model)
+        if provider == "ollama" and not st.session_state.model_status.get(model, {}).get("loaded"):
+            _render_model_status(model_status_slot, provider, model, {"state": "loading"}, False)
         with st.spinner("Analyzing..."):
             result = run_agent(
                 dataset["df"],
@@ -329,7 +416,10 @@ def main() -> None:
                 model=model,
                 history=history,
                 cloud_consent=st.session_state.cloud_consent,
+                keep_loaded=keep_model_loaded,
             )
+        if provider == "ollama":
+            st.session_state.model_status[model] = get_local_model_status(model)
         turn = {"question": clean_q, **result}
         if provider == "deepseek":
             turn["consent_epoch"] = st.session_state.consent_epoch
