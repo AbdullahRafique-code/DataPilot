@@ -145,7 +145,9 @@ def test_agent_requires_tool_evidence_for_factual_answers(monkeypatch):
         lambda *args, **kwargs: ({"role": "assistant", "content": "The mean is 999."}, []),
     )
     res = agent.run_agent(_sample_df(), "What is the mean?")
-    assert res["status"] == "error"
+    assert res["status"] == "unverified"
+    assert res["answer"] == "The mean is 999."
+    assert res["raw_response"] == "The mean is 999."
     assert res["trace"] == []
 
 
@@ -252,15 +254,15 @@ def test_agent_accepts_conversational_guidance_without_tools(monkeypatch, raw_te
 
 
 @pytest.mark.parametrize(
-    "bad_reply",
+    ("bad_reply", "expected_answer"),
     [
-        "GUIDANCE: The mean of score is 5.0.",
-        "GUIDANCE: Here is the histogram of score.",
-        "I have generated a bar chart of group.",
-        "The correlation is 0.75.",
+        ("GUIDANCE: The mean of score is 5.0.", "The mean of score is 5.0."),
+        ("GUIDANCE: Here is the histogram of score.", "Here is the histogram of score."),
+        ("I have generated a bar chart of group.", "I have generated a bar chart of group."),
+        ("The correlation is 0.75.", "The correlation is 0.75."),
     ],
 )
-def test_agent_rejects_unverified_claims_and_fake_charts_while_keeping_raw_response(monkeypatch, bad_reply):
+def test_agent_marks_unverified_claims_while_preserving_model_response(monkeypatch, bad_reply, expected_answer):
     monkeypatch.setattr(agent, "verify_ollama_model", lambda model, timeout: False)
     monkeypatch.setattr(
         agent,
@@ -268,7 +270,8 @@ def test_agent_rejects_unverified_claims_and_fake_charts_while_keeping_raw_respo
         lambda *args, **kwargs: ({"role": "assistant", "content": bad_reply}, []),
     )
     res = agent.run_agent(_sample_df(), "Visualize this")
-    assert res["status"] == "error"
+    assert res["status"] == "unverified"
+    assert res["answer"] == expected_answer
     assert res["raw_response"] == bad_reply
     assert res["trace"] == []
 
@@ -313,5 +316,95 @@ def test_agent_visualizes_student_semicolon_csv_with_create_chart(monkeypatch):
     assert res["trace"][0]["tool"] == "create_chart"
     assert res["trace"][0]["result"]["data"]["valid_rows"] == 395
     assert res["raw_response"] == "Created a histogram of final grades (G3)."
+
+
+def test_initialize_local_model_success_and_failure(monkeypatch):
+    posted = []
+
+    class FakeClient:
+        def __init__(self, payload, *, should_fail=False, is_error=False):
+            self._payload = payload
+            self._should_fail = should_fail
+            self._is_error = is_error
+
+        def __enter__(self):
+            return self
+
+        def __exit__(self, *args):
+            return False
+
+        def post(self, path, json):
+            posted.append((path, json))
+            if self._should_fail:
+                raise agent.httpx.ReadTimeout("timed out")
+
+            class Resp:
+                is_error = self._is_error
+
+                def raise_for_status(_self):
+                    if _self.is_error:
+                        raise RuntimeError("http error")
+
+                def json(_self):
+                    return self._payload
+
+            return Resp()
+
+    monkeypatch.setattr(agent, "verify_ollama_model", lambda model, timeout: True)
+    monkeypatch.setattr(agent, "_ollama_client", lambda timeout: FakeClient({"done": True}))
+    ok = agent.initialize_local_model("gemma4:e4b")
+    assert ok == {"ready": True, "model": "gemma4:e4b", "disable_thinking": True, "error": None}
+    assert posted[0][0] == "/api/chat"
+    assert posted[0][1]["messages"] == []
+
+    monkeypatch.setattr(
+        agent,
+        "_ollama_client",
+        lambda timeout: FakeClient(
+            {"error": "model requires more system memory (6.7 GiB) than is available (5.3 GiB)"},
+            is_error=True,
+        ),
+    )
+    oom = agent.initialize_local_model("gemma4:e4b")
+    assert oom["ready"] is False
+    assert oom["error"] == "model requires more system memory (6.7 GiB) than is available (5.3 GiB)"
+
+    monkeypatch.setattr(agent, "_ollama_client", lambda timeout: FakeClient({}, should_fail=True))
+    timed_out = agent.initialize_local_model("gemma4:e4b")
+    assert timed_out["ready"] is False
+    assert "Timed out" in timed_out["error"]
+
+    def fail_verify(model, timeout):
+        raise RuntimeError("Ollama offline")
+
+    monkeypatch.setattr(agent, "verify_ollama_model", fail_verify)
+    offline = agent.initialize_local_model("gemma4:e4b")
+    assert offline["ready"] is False
+    assert "Ollama offline" in offline["error"]
+
+
+def test_generate_dataset_overview_single_turn_and_cloud_consent(monkeypatch):
+    from tools import execute_tool
+
+    df = _sample_df()
+    profile = execute_tool(df, "profile_dataset", {})
+    sent = []
+
+    def fake_chat_ollama(model, messages, tools, *, disable_thinking, timeout):
+        sent.append((model, messages, tools, disable_thinking))
+        return {"role": "assistant", "content": "This dataset appears to contain group scores."}, []
+
+    monkeypatch.setattr(agent, "verify_ollama_model", lambda model, timeout: True)
+    monkeypatch.setattr(agent, "_chat_ollama", fake_chat_ollama)
+
+    res = agent.generate_dataset_overview(df, profile, dataset_name="sample.csv")
+    assert res["status"] == "overview"
+    assert res["trace"] == []
+    assert "group scores" in res["answer"]
+    assert sent[0][2] == []
+    assert "sample.csv" in sent[0][1][1]["content"]
+
+    with pytest.raises(PermissionError, match="consent"):
+        agent.generate_dataset_overview(df, profile, provider="deepseek", cloud_consent=False)
 
 

@@ -10,6 +10,8 @@ from agent import (
     DEFAULT_DEEPSEEK_MODEL,
     DEFAULT_OLLAMA_MODEL,
     SUPPORTED_DEEPSEEK_MODELS,
+    generate_dataset_overview,
+    initialize_local_model,
     list_ollama_models,
     run_agent,
 )
@@ -28,6 +30,8 @@ def _init_state() -> None:
         "dataset": None,
         "upload_error": None,
         "auto_result": None,
+        "overview_cache": {},
+        "model_status": {},
         "conversation": [],
         "cloud_consent": False,
         "consent_context": None,
@@ -43,6 +47,7 @@ def _clear_dataset() -> None:
     st.session_state.dataset = None
     st.session_state.upload_error = None
     st.session_state.auto_result = None
+    st.session_state.overview_cache = {}
     st.session_state.conversation = []
     st.session_state.cloud_consent = False
 
@@ -57,6 +62,7 @@ def _sync_upload(uploaded_file, delimiter: str) -> None:
             st.session_state.dataset_sig = None
             st.session_state.dataset = None
             st.session_state.auto_result = None
+            st.session_state.overview_cache = {}
             st.session_state.conversation = []
             st.session_state.cloud_consent = False
         return
@@ -70,6 +76,7 @@ def _sync_upload(uploaded_file, delimiter: str) -> None:
     st.session_state.dataset = None
     st.session_state.upload_error = None
     st.session_state.auto_result = None
+    st.session_state.overview_cache = {}
     st.session_state.conversation = []
     st.session_state.cloud_consent = False
 
@@ -111,6 +118,8 @@ def _show_result(result: dict, key_prefix: str) -> None:
     latency = result.get("latency_ms", 0) / 1000
     st.caption(f"{result.get('provider')} ({result.get('model')}) · {status} · {latency:.2f} s")
 
+    if status in {"unsupported", "unverified"}:
+        st.badge("Unsupported", color="orange")
     if status == "error":
         st.error(result["answer"])
     elif status == "limit":
@@ -186,6 +195,7 @@ def main() -> None:
             on_click=_clear_dataset,
             disabled=uploaded is None and st.session_state.dataset is None,
         )
+        analyze_on_upload = st.toggle("Analyze on upload", value=True, key="analyze_on_upload")
 
         provider_label = st.selectbox("Provider", [OLLAMA_LABEL, DEEPSEEK_LABEL], key="provider_choice")
         provider = "deepseek" if provider_label == DEEPSEEK_LABEL else "ollama"
@@ -220,6 +230,36 @@ def main() -> None:
         else:
             st.caption("Local mode keeps all data and inference on localhost (127.0.0.1). Uploaded data stays in memory only.")
 
+    if provider == "ollama":
+        if not model:
+            st.subheader("Active model: none selected")
+            st.warning("Enter a local Ollama model tag in the sidebar.")
+            local_ready = False
+            disable_thinking = None
+        else:
+            st.subheader(f"Active model: {model} (Ollama · local)")
+            if model not in st.session_state.model_status:
+                with st.spinner(f"Initializing local model `{model}`..."):
+                    st.session_state.model_status[model] = initialize_local_model(model)
+            mstatus = st.session_state.model_status[model]
+            local_ready = bool(mstatus.get("ready"))
+            disable_thinking = mstatus.get("disable_thinking")
+            if local_ready:
+                st.success(f"Model ready: `{model}` is loaded locally.")
+            else:
+                st.error(f"Model unavailable (`{model}`): {mstatus.get('error')}")
+                if st.button("Retry model initialization", key="retry_model_init"):
+                    st.session_state.model_status.pop(model, None)
+                    st.rerun()
+    else:
+        st.subheader(f"Active model: {model} (DeepSeek · cloud)")
+        if st.session_state.cloud_consent:
+            st.info(f"Cloud model `{model}` ready (consent granted).")
+        else:
+            st.info(f"Cloud model `{model}` selected · waiting for explicit consent in the sidebar.")
+        local_ready = False
+        disable_thinking = None
+
     if st.session_state.upload_error:
         st.error(st.session_state.upload_error)
     dataset = st.session_state.dataset
@@ -229,11 +269,28 @@ def main() -> None:
 
     _show_overview(dataset)
     cloud_blocked = provider == "deepseek" and not st.session_state.cloud_consent
+    action_disabled = cloud_blocked or (provider == "ollama" and not local_ready)
     if cloud_blocked:
         st.info("Confirm DeepSeek consent in the sidebar before running cloud analysis.")
 
+    overview_key = (st.session_state.dataset_sig, provider, model)
+    if analyze_on_upload and not action_disabled and overview_key not in st.session_state.overview_cache:
+        with st.spinner("Generating initial dataset overview..."):
+            st.session_state.overview_cache[overview_key] = generate_dataset_overview(
+                dataset["df"],
+                dataset["profile"],
+                dataset_name=dataset["name"],
+                provider=provider,
+                model=model,
+                cloud_consent=st.session_state.cloud_consent,
+                disable_thinking=disable_thinking,
+            )
+    if analyze_on_upload and overview_key in st.session_state.overview_cache:
+        st.subheader("Initial AI overview")
+        _show_result(st.session_state.overview_cache[overview_key], "initial_overview")
+
     st.header("Automatic analysis")
-    if st.button("Run Automatic Analysis", key="run_auto", disabled=cloud_blocked):
+    if st.button("Run Automatic Analysis", key="run_auto", disabled=action_disabled):
         with st.spinner("Running automatic analysis..."):
             st.session_state.auto_result = run_agent(
                 dataset["df"],
@@ -260,8 +317,8 @@ def main() -> None:
         with st.chat_message("assistant"):
             _show_result(turn, f"chat_{idx}")
 
-    question = st.chat_input("Ask a question about this CSV dataset", key="chat_question", disabled=cloud_blocked)
-    if question and question.strip() and not cloud_blocked:
+    question = st.chat_input("Ask a question about this CSV dataset", key="chat_question", disabled=action_disabled)
+    if question and question.strip() and not action_disabled:
         clean_q = question.strip()
         history = _history_for_provider(st.session_state.conversation, provider, model)
         with st.spinner("Analyzing..."):

@@ -39,6 +39,16 @@ Rules:
 6. Report computed numbers faithfully from tool outputs. Do not invent values, causes, or meanings for coded categories."""
 
 
+OVERVIEW_SYSTEM_PROMPT = """You are DataPilot, a careful data analyst explaining a newly uploaded CSV dataset.
+Use ONLY the supplied filename, schema, and pre-computed dataset profile. Do not invent numbers, do not claim to have run charts, and do not guess meanings with false certainty.
+
+Write a concise overview covering:
+1. What the dataset appears to be about (explicitly note uncertainty if the domain or context is not guaranteed by the column names).
+2. Main columns and their likely purposes (acknowledge uncertainty for abbreviated, coded, or ambiguous columns).
+3. Key data quality observations from the profile (row/column counts, missing values, duplicates, data types, and notable ranges).
+4. Three to four useful questions or visualizations the user could explore next using exact column names from the schema."""
+
+
 def _ollama_client(timeout: float) -> httpx.Client:
     return httpx.Client(
         base_url=OLLAMA_BASE_URL,
@@ -46,6 +56,18 @@ def _ollama_client(timeout: float) -> httpx.Client:
         trust_env=False,
         follow_redirects=False,
     )
+
+
+def _ollama_json(resp) -> dict:
+    if getattr(resp, "is_error", False):
+        try:
+            body = resp.json()
+        except ValueError:
+            body = None
+        if isinstance(body, dict) and body.get("error"):
+            raise RuntimeError(str(body["error"]))
+    resp.raise_for_status()
+    return resp.json()
 
 
 def list_ollama_models(timeout: float = 3.0) -> list[str]:
@@ -87,6 +109,39 @@ def verify_ollama_model(model: str, timeout: float = 15.0) -> bool:
     return "thinking" in caps
 
 
+def initialize_local_model(model: str, timeout: float = 600.0) -> dict:
+    """Verify and synchronously warm-load a local Ollama model."""
+    resolved = (model or DEFAULT_OLLAMA_MODEL).strip()
+    if not resolved:
+        return {"ready": False, "model": "", "disable_thinking": False, "error": "No local Ollama model tag selected."}
+    try:
+        disable_thinking = verify_ollama_model(resolved, timeout=min(timeout, 15.0))
+        with _ollama_client(timeout) as client:
+            resp = client.post(
+                "/api/chat",
+                json={
+                    "model": resolved,
+                    "messages": [],
+                    "stream": False,
+                    "keep_alive": "15m",
+                    "options": {"num_ctx": 4096},
+                },
+            )
+            body = _ollama_json(resp)
+        if not body.get("done"):
+            raise RuntimeError(f"Ollama did not finish loading model {resolved!r}.")
+        return {"ready": True, "model": resolved, "disable_thinking": disable_thinking, "error": None}
+    except httpx.TimeoutException:
+        return {
+            "ready": False,
+            "model": resolved,
+            "disable_thinking": False,
+            "error": f"Timed out while loading local model {resolved!r}.",
+        }
+    except (httpx.HTTPError, RuntimeError, ValueError) as exc:
+        return {"ready": False, "model": resolved, "disable_thinking": False, "error": str(exc)}
+
+
 def verify_deepseek_model(model: str | None) -> str:
     """Validate and return a supported DeepSeek model identifier."""
     selected = (model or os.getenv("DEEPSEEK_MODEL") or DEFAULT_DEEPSEEK_MODEL).strip()
@@ -108,8 +163,7 @@ def _chat_ollama(
     try:
         with _ollama_client(timeout) as client:
             resp = client.post("/api/chat", json=payload)
-            resp.raise_for_status()
-            body = resp.json()
+            body = _ollama_json(resp)
     except httpx.TimeoutException as exc:
         raise TimeoutError("Local Ollama request timed out.") from exc
     except httpx.HTTPError as exc:
@@ -251,27 +305,104 @@ def _parse_final_reply(text: str, has_evidence: bool, *, has_chart: bool = False
         msg = cleaned.split(":", 1)[1].strip()
         if not msg:
             return "error", "Empty guidance response."
-        if not has_evidence and _has_unverified_claim(msg):
-            return "error", "The model made an unverified statistical claim without running a tool."
-        if not has_chart and _FAKE_CHART_RE.search(msg):
-            return "error", "The model claimed a chart was generated without calling create_chart."
+        if (not has_evidence and _has_unverified_claim(msg)) or (not has_chart and _FAKE_CHART_RE.search(msg)):
+            return "unverified", msg
         return "guidance", msg
     if upper.startswith("ANSWER:"):
-        cleaned = cleaned.split(":", 1)[1].strip()
-        if not has_evidence:
-            return "error", "The model did not run an analytical tool to support this answer."
-        if not has_chart and _FAKE_CHART_RE.search(cleaned):
-            return "error", "The model claimed a chart was generated without calling create_chart."
-        return "answered", cleaned
+        msg = cleaned.split(":", 1)[1].strip()
+        if not msg:
+            return "error", "Empty answer response."
+        if not has_evidence or (not has_chart and _FAKE_CHART_RE.search(msg)):
+            return "unverified", msg
+        return "answered", msg
     if has_evidence:
         if not has_chart and _FAKE_CHART_RE.search(cleaned):
-            return "error", "The model claimed a chart was generated without calling create_chart."
+            return "unverified", cleaned
         return "answered", cleaned
-    if _has_unverified_claim(cleaned):
-        return "error", "The model did not run an analytical tool to support this answer."
-    if _FAKE_CHART_RE.search(cleaned):
-        return "error", "The model claimed a chart was generated without calling create_chart."
+    if _has_unverified_claim(cleaned) or _FAKE_CHART_RE.search(cleaned):
+        return "unverified", cleaned
     return "guidance", cleaned
+
+
+def _resolve_provider(
+    provider: str, model: str | None, timeout: float, *, disable_thinking: bool | None = None
+) -> tuple[bool, str, bool]:
+    if provider == "ollama":
+        resolved_model = (model or DEFAULT_OLLAMA_MODEL).strip()
+        if disable_thinking is None:
+            disable_thinking = verify_ollama_model(resolved_model, timeout=min(timeout, 15.0))
+        return False, resolved_model, bool(disable_thinking)
+    if provider == "deepseek":
+        return True, verify_deepseek_model(model), False
+    raise ValueError(f"Unsupported provider: {provider!r}.")
+
+
+def generate_dataset_overview(
+    df: pd.DataFrame,
+    profile_result: dict,
+    dataset_name: str = "uploaded.csv",
+    provider: str = "ollama",
+    model: str | None = None,
+    *,
+    cloud_consent: bool = False,
+    disable_thinking: bool | None = None,
+    timeout: float = 600.0,
+) -> dict:
+    """Generate a single-turn initial dataset explanation from pre-computed schema and profile."""
+    started = perf_counter()
+
+    def done(status: str, answer: str, resolved_model: str, raw_response: str = "") -> dict:
+        return {
+            "answer": answer,
+            "status": status,
+            "trace": [],
+            "raw_response": raw_response,
+            "latency_ms": round((perf_counter() - started) * 1000),
+            "provider": provider,
+            "model": resolved_model,
+        }
+
+    if provider == "deepseek" and cloud_consent is not True:
+        raise PermissionError("Explicit consent is required before sending data to DeepSeek.")
+
+    try:
+        cloud, resolved_model, use_no_think = _resolve_provider(
+            provider, model, timeout, disable_thinking=disable_thinking
+        )
+    except (RuntimeError, ValueError) as exc:
+        return done("error", str(exc), (model or "").strip())
+
+    schema_json = json.dumps(dataset_schema(df), ensure_ascii=False)
+    profile_json = json.dumps(prepare_tool_feedback(profile_result, cloud=cloud), ensure_ascii=False)
+    messages = [
+        {"role": "system", "content": OVERVIEW_SYSTEM_PROMPT},
+        {
+            "role": "user",
+            "content": (
+                f"Dataset filename: {dataset_name}\n"
+                f"Schema: {schema_json}\n"
+                f"Pre-computed profile: {profile_json}\n\n"
+                "Provide a concise initial overview of this dataset."
+            ),
+        },
+    ]
+
+    try:
+        if cloud:
+            assistant_msg, _ = _chat_deepseek(resolved_model, messages, [], timeout=timeout)
+        else:
+            assistant_msg, _ = _chat_ollama(
+                resolved_model, messages, [], disable_thinking=use_no_think, timeout=timeout
+            )
+    except TimeoutError:
+        return done("limit", "The initial dataset overview request timed out.", resolved_model)
+    except (RuntimeError, ValueError) as exc:
+        return done("error", str(exc), resolved_model)
+
+    raw_text = _sanitize_raw_response(assistant_msg.get("content") or "")
+    if not raw_text:
+        return done("error", "The model returned an empty overview.", resolved_model)
+    return done("overview", raw_text, resolved_model, raw_text)
 
 
 def run_agent(
@@ -303,20 +434,10 @@ def run_agent(
         return done("clarification", "What would you like to analyze in this dataset?", model or "")
     question = question.strip()
 
-    cloud = provider == "deepseek"
-    if provider == "ollama":
-        resolved_model = (model or DEFAULT_OLLAMA_MODEL).strip()
-        try:
-            disable_thinking = verify_ollama_model(resolved_model, timeout=min(timeout, 15.0))
-        except (RuntimeError, ValueError) as exc:
-            return done("error", str(exc), resolved_model)
-    elif provider == "deepseek":
-        try:
-            resolved_model = verify_deepseek_model(model)
-        except ValueError as exc:
-            return done("error", str(exc), model or "")
-    else:
-        return done("error", f"Unsupported provider: {provider!r}.", model or "")
+    try:
+        cloud, resolved_model, disable_thinking = _resolve_provider(provider, model, timeout)
+    except (RuntimeError, ValueError) as exc:
+        return done("error", str(exc), (model or "").strip())
 
     schema_json = json.dumps(dataset_schema(df), ensure_ascii=False)
     user_prompt = (
